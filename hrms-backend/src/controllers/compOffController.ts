@@ -39,6 +39,14 @@ export const getMyCompOffCredits = async (req: AuthenticatedRequest, res: Respon
   try { sendSuccess(res, "Credits retrieved", await service.myCredits(req.user!.userId)); } catch (error) { next(error); }
 };
 
+export const getMyCompOffDays = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
+  try { sendSuccess(res, "Worked days retrieved", await service.daysFor(req.user!.userId)); } catch (error) { next(error); }
+};
+
+export const getCompOffDaysFor = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
+  try { sendSuccess(res, "Worked days retrieved", await service.daysFor(req.params.userId)); } catch (error) { next(error); }
+};
+
 export const getCompOffBalanceFor = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
   try { sendSuccess(res, "Balance retrieved", await service.balanceFor(req.params.userId)); } catch (error) { next(error); }
 };

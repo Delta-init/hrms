@@ -2,7 +2,7 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "@/lib/toast";
 import api from "@/lib/axios";
-import type { ApiResponse, CompOffCredit, CompOffSuggestion } from "@/types";
+import type { ApiResponse, CompOffCredit, CompOffDay, CompOffSuggestion } from "@/types";
 
 const CREDITS_KEY = ["comp-off-credits"] as const;
 const MY_BALANCE_KEY = ["comp-off-my-balance"] as const;
@@ -24,6 +24,17 @@ export const useCompOffBalanceFor = (userId: string, enabled = true) =>
     queryKey: [...MY_BALANCE_KEY, userId],
     queryFn: async () => (await api.get<ApiResponse<{ balance: number }>>(`/comp-off/${userId}`)).data.data!,
     enabled: enabled && !!userId,
+  });
+
+/**
+ * Worked days still free to take as comp-off leave — the leave form's required "which day did you work?".
+ * Own days need nothing; someone else's need leave.approve, like their balance.
+ */
+export const useCompOffDays = (userId: string, self: boolean, enabled = true) =>
+  useQuery({
+    queryKey: [...MY_BALANCE_KEY, "days", self ? "me" : userId],
+    queryFn: async () => (await api.get<ApiResponse<CompOffDay[]>>(self ? "/comp-off/mine/days" : `/comp-off/${userId}/days`)).data.data ?? [],
+    enabled: enabled && (self || !!userId),
   });
 
 /** The caller's own earned/redeemed history — self-service, no module permission required. */

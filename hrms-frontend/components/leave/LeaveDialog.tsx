@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useForm, Controller } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Loader2, Stethoscope } from "lucide-react";
@@ -18,8 +18,8 @@ import { leaveFormSchema, type LeaveFormValues } from "@/lib/validations/leaveSc
 import { useCreateLeave, useUpdateLeave, useLeaveOptions, useSetLeaveStatus } from "@/hooks/useLeaves";
 import { useUser } from "@/hooks/useUsers";
 import { useAuth } from "@/hooks/useAuth";
-import { useMyCompOffBalance, useCompOffBalanceFor } from "@/hooks/useCompOff";
-import { CERTIFIED_SICK, LEAVE_TYPE_LABELS, TIME_ZONES, type LeaveRequest, type LeaveStatus, type LeaveType } from "@/types";
+import { useMyCompOffBalance, useCompOffBalanceFor, useCompOffDays } from "@/hooks/useCompOff";
+import { CERTIFIED_SICK, LEAVE_TYPE_LABELS, TIME_ZONES, fmtWorkedDay, type LeaveRequest, type LeaveStatus, type LeaveType } from "@/types";
 
 /** ISO → YYYY-MM-DD in the record's own timezone, so the edit prefill matches
  *  the list display (avoids a silent off-by-one for zones ahead of UTC). */
@@ -107,6 +107,24 @@ export function LeaveDialog({ open, onOpenChange, leave, lockToUserId }: Props) 
   const { data: myCompOff } = useMyCompOffBalance(targetIsSelf);
   const { data: otherCompOff } = useCompOffBalanceFor(targetUserId, !!targetUserId && !targetIsSelf);
   const compOffBalance = targetIsSelf ? myCompOff?.balance : otherCompOff?.balance;
+
+  // Comp-off: which day worked it pays back — asked for and required (2026-11-28). The days on offer
+  // are the person's approved ones with something left; editing, this request's own days are offered too.
+  const compOff = type === "comp_off" && !detailsLocked;
+  const { data: freeDays, isLoading: daysLoading } = useCompOffDays(targetUserId, targetIsSelf, compOff);
+  const ownDays = useMemo(
+    () => (leave?.compOffCredits ?? []).filter((c): c is { _id: string; date: string; amount: number } => typeof c === "object" && !!c?.date)
+      .map((c) => ({ id: c._id, date: c.date, amount: c.amount, remaining: c.amount, reason: "" })),
+    [leave],
+  );
+  const dayOptions = useMemo(() => {
+    const byId = new Map([...ownDays, ...(freeDays ?? [])].map((d) => [d.id, d]));
+    return Array.from(byId.values()).sort((a, b) => +new Date(a.date) - +new Date(b.date));
+  }, [ownDays, freeDays]);
+  const [workedDays, setWorkedDays] = useState<string[]>([]);
+  useEffect(() => { if (open) setWorkedDays(ownDays.map((d) => d.id)); }, [open, ownDays]);
+  const pickedTotal = dayOptions.filter((d) => workedDays.includes(d.id)).reduce((a, d) => a + d.remaining, 0);
+  const needsWorkedDay = compOff && workedDays.length === 0;
   const { data: selectedUser } = useUser(isEditing ? "" : selectedUserId || "");
   useEffect(() => {
     if (isEditing) return;
@@ -133,7 +151,9 @@ export function LeaveDialog({ open, onOpenChange, leave, lockToUserId }: Props) 
   }, [open, leave, reset, lockToUserId]);
 
   const onSubmit = (data: LeaveFormValues) => {
+    if (data.type === "comp_off" && !detailsLocked && workedDays.length === 0) return;
     const payload: Record<string, unknown> = {
+      ...(data.type === "comp_off" && !detailsLocked ? { compOffCredits: workedDays } : {}),
       type: data.type,
       startDate: data.startDate,
       endDate: data.endDate,
@@ -260,6 +280,40 @@ export function LeaveDialog({ open, onOpenChange, leave, lockToUserId }: Props) 
             />
           </div>
 
+          {compOff && (
+            <div className="col-span-2 space-y-1.5">
+              <Label>Which day did you work? *</Label>
+              {daysLoading ? (
+                <p className="text-xs text-muted-foreground">Loading worked days…</p>
+              ) : dayOptions.length === 0 ? (
+                <p className="rounded-lg bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-400">
+                  No approved comp-off day to take this against. Ask for one under Leave → Comp-off (the day you worked), or HR can add it.
+                </p>
+              ) : (
+                <div className="max-h-44 space-y-1 overflow-y-auto rounded-lg border border-border p-2">
+                  {dayOptions.map((d) => {
+                    const on = workedDays.includes(d.id);
+                    return (
+                      <label key={d.id} className={`flex cursor-pointer items-center justify-between gap-3 rounded-md px-2 py-1.5 text-sm ${on ? "bg-primary/10" : "hover:bg-muted/50"}`}>
+                        <span className="flex items-center gap-2">
+                          <input type="checkbox" className="h-4 w-4 accent-[var(--primary)]" checked={on}
+                            onChange={() => setWorkedDays((cur) => (on ? cur.filter((x) => x !== d.id) : [...cur, d.id]))} />
+                          {fmtWorkedDay(d.date)}
+                        </span>
+                        <span className="text-xs text-muted-foreground">{d.remaining} day{d.remaining === 1 ? "" : "s"}{d.remaining !== d.amount ? ` left of ${d.amount}` : ""}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+              <p className={`text-[11px] ${needsWorkedDay ? "text-destructive" : "text-muted-foreground"}`}>
+                {needsWorkedDay
+                  ? "Pick the day you worked that this leave is for."
+                  : `Picked ${pickedTotal} day${pickedTotal === 1 ? "" : "s"} — pick enough to cover the leave, and no more.`}
+              </p>
+            </div>
+          )}
+
           {certified && (
             <div className="col-span-2 flex gap-2.5 rounded-lg border border-sky-500/30 bg-sky-500/5 p-3 text-xs leading-relaxed text-sky-800 dark:text-sky-300">
               <Stethoscope className="mt-0.5 h-4 w-4 shrink-0" />
@@ -332,7 +386,7 @@ export function LeaveDialog({ open, onOpenChange, leave, lockToUserId }: Props) 
 
           <ResponsiveDialogFooter className="col-span-2">
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
-            <Button type="submit" disabled={isPending || (statusChanged && statusNote.trim().length < 3)}>
+            <Button type="submit" disabled={isPending || needsWorkedDay || (statusChanged && statusNote.trim().length < 3)}>
               {isPending && <Loader2 className="h-4 w-4 animate-spin" />}
               {isEditing ? "Save Changes" : "Create Request"}
             </Button>

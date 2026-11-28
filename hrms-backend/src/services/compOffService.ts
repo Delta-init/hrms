@@ -83,6 +83,77 @@ export async function compOffBalanceFor(userId: string): Promise<number> {
   return round(earned - redeemed);
 }
 
+/** An approved worked day and how much of it is still free to take as comp-off leave. */
+export interface CompOffDay { id: string; date: Date; amount: number; remaining: number; reason: string }
+
+type IdLike = { toString(): string };
+
+/**
+ * The person's approved worked days, oldest first, each with what is left of it
+ * after the live (pending or approved) comp-off leave holding it (2026-11-28:
+ * applying for comp-off asks which day was worked). A request names its days
+ * and takes from them in date order; requests from before that name none, and
+ * take from the oldest days left — so the days on offer never add up to more
+ * than the balance. `exceptLeaveId` leaves one request out, for re-checking it.
+ */
+export async function compOffDaysFor(userId: string, exceptLeaveId?: string): Promise<CompOffDay[]> {
+  const [credits, leaves] = await Promise.all([
+    CompOffCredit.find(scoped({ user: userId, status: "available" })).select("date amount reason").sort({ date: 1, _id: 1 })
+      .lean<Array<{ _id: IdLike; date: Date; amount: number; reason?: string }>>(),
+    LeaveRequest.find(scoped({
+      user: userId, type: "comp_off", status: { $in: ["pending", "approved"] },
+      ...(exceptLeaveId ? { _id: { $ne: exceptLeaveId } } : {}),
+    })).select("days compOffCredits").sort({ createdAt: 1 }).lean<Array<{ days: number; compOffCredits?: IdLike[] }>>(),
+  ]);
+  const left = new Map(credits.map((c) => [String(c._id), c.amount || 0]));
+  const order = credits.map((c) => String(c._id));
+  const take = (ids: string[], days: number) => {
+    let need = days || 0;
+    for (const id of ids) {
+      if (need <= 0) break;
+      const r = left.get(id);
+      if (!r) continue;
+      const t = Math.min(r, need);
+      left.set(id, round(r - t));
+      need = round(need - t);
+    }
+  };
+  // Named days first, so a request from before can't take a day another names.
+  const named = leaves.filter((l) => l.compOffCredits?.length);
+  for (const l of named) {
+    const mine = new Set(l.compOffCredits!.map(String));
+    take(order.filter((id) => mine.has(id)), l.days);
+  }
+  for (const l of leaves.filter((l) => !l.compOffCredits?.length)) take(order, l.days);
+  return credits.map((c) => ({ id: String(c._id), date: c.date, amount: c.amount, remaining: left.get(String(c._id)) ?? 0, reason: c.reason ?? "" }));
+}
+
+const badRequest = (message: string) => Object.assign(new Error(message), { statusCode: 400 });
+
+/**
+ * The worked days a comp-off leave of `days` is taken against: required, each
+ * an approved day of this person's with something left, together enough to
+ * cover the leave and no more than it needs. Returns them oldest first.
+ */
+export async function assertCompOffDaysCover(userId: string, picked: string[] | undefined, days: number, exceptLeaveId?: string): Promise<string[]> {
+  const ids = [...new Set((picked ?? []).map(String))];
+  if (!ids.length) throw badRequest("Say which day you worked — pick the comp-off day this leave is for");
+  const free = new Map((await compOffDaysFor(userId, exceptLeaveId)).map((d) => [d.id, d]));
+  const chosen = ids.map((id) => free.get(id));
+  if (chosen.some((d) => !d || d.remaining <= 0)) {
+    throw badRequest("A worked day picked is already used or isn't an approved comp-off day — pick again");
+  }
+  const sorted = (chosen as CompOffDay[]).sort((a, b) => +new Date(a.date) - +new Date(b.date));
+  const total = round(sorted.reduce((a, d) => a + d.remaining, 0));
+  const dayWord = (n: number) => `${n} day${n === 1 ? "" : "s"}`;
+  if (total < days) throw badRequest(`The worked days picked cover ${dayWord(total)}; this leave is ${dayWord(days)} — pick more`);
+  const smallest = Math.min(...sorted.map((d) => d.remaining));
+  if (sorted.length > 1 && round(total - smallest) >= days) {
+    throw badRequest(`More worked days picked than this leave needs — pick only enough to cover ${dayWord(days)}`);
+  }
+  return sorted.map((d) => d.id);
+}
+
 interface Suggestion {
   employee: { _id: unknown; name: string; employeeCode?: string };
   user: string;
@@ -92,6 +163,11 @@ interface Suggestion {
 }
 
 export class CompOffService {
+  /** Worked days still free to take as comp-off leave — for the leave form's "which day did you work?". */
+  async daysFor(userId: string) {
+    return (await compOffDaysFor(userId)).filter((d) => d.remaining > 0);
+  }
+
   async grant(input: GrantCompOffInput, createdBy: string) {
     const employee = await Employee.findOne(scoped({ _id: input.employee }));
     if (!employee) throw Object.assign(new Error("Employee not found"), { statusCode: 404 });

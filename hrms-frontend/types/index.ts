@@ -751,9 +751,24 @@ export interface LeaveRequest extends WorkflowState {
   conversionReason?: "no_certificate" | "rejected" | null;
   /** HR's hand changes of status, oldest first. */
   statusHistory?: Array<{ from: string; to: string; by?: { _id: string; name: string } | string | null; note?: string; at: string }>;
+  /** Comp-off leave: the worked days it is taken against (2026-11-28); empty on older requests. */
+  compOffCredits?: Array<{ _id: string; date: string; amount: number } | string>;
   createdAt: string;
   updatedAt: string;
 }
+
+/** A worked day still free to take as comp-off leave — GET /comp-off/mine/days. */
+export interface CompOffDay { id: string; date: string; amount: number; remaining: number; reason: string }
+
+/** A worked day as the HRMS stores it: local midnight, read back as its own day wherever this runs. */
+export const fmtWorkedDay = (iso: string) =>
+  new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "2-digit", month: "short", year: "numeric", timeZone: "UTC" })
+    .format(new Date(Math.round(new Date(iso).getTime() / 86_400_000) * 86_400_000));
+
+/** "Fri 14 Nov 2026, Sat 15 Nov 2026" — a comp-off request's worked days, or "" when it names none. */
+export const workedDaysLabel = (l: Pick<LeaveRequest, "compOffCredits">) =>
+  (l.compOffCredits ?? []).filter((c): c is { _id: string; date: string; amount: number } => typeof c === "object" && !!c?.date)
+    .map((c) => fmtWorkedDay(c.date)).join(", ");
 
 // ─── Holiday (leave calendar) ────────────────────────────────────────────────
 export type HolidayType = "public" | "company" | "optional";

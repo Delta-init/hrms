@@ -13,6 +13,8 @@ export const createLeaveSchema = z.object({
   timeZone: z.string().min(1).default("Asia/Dubai"),
   reason: z.string().max(500).optional(),
   status: statusEnum.optional(),
+  /** Comp-off leave: the worked days (comp-off credit ids) it is taken against — required for comp_off. */
+  compOffCredits: z.array(z.string().regex(/^[a-f0-9]{24}$/, "Invalid worked day")).max(31).optional(),
 });
 
 export const updateLeaveSchema = z.object({
@@ -22,6 +24,7 @@ export const updateLeaveSchema = z.object({
   halfDay: z.boolean().optional(),
   timeZone: z.string().min(1).optional(),
   reason: z.string().max(500).optional().nullable(),
+  compOffCredits: z.array(z.string().regex(/^[a-f0-9]{24}$/, "Invalid worked day")).max(31).optional(),
   // No status/reviewNote here — approving is a distinct action gated on the
   // `approve` permission, via reviewLeaveSchema below.
 });
