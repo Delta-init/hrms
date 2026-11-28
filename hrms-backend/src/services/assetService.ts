@@ -13,8 +13,9 @@ import { searchRegex, parsePagination } from "../utils/query.js";
 interface AssetQuery extends PaginationQuery {
   status?: string;
   category?: string;
+  /** Employee id, or several comma-separated — what they hold. */
   assignedTo?: string;
-  /** Department id — what that department holds. */
+  /** Department id, or several comma-separated — what that department holds. With assignedTo, either matches. */
   assignedDepartment?: string;
   /** "person" or "department": only what is held by that kind of holder. */
   holder?: string;
@@ -68,11 +69,17 @@ export class AssetService {
     // filters come back empty rather than erroring.
     const orgId = getOrgId();
     const match: Record<string, unknown> = orgId ? { organization: new Types.ObjectId(orgId) } : {};
-    const [categories, branches, departments] = await Promise.all([
+    const [categories, branches, departments, people] = await Promise.all([
       Asset.aggregate([{ $match: match }, { $group: { _id: "$category", count: { $sum: 1 } } }, { $sort: { count: -1 } }]),
       Asset.aggregate([{ $match: { ...match, branch: { $nin: ["", null] } } }, { $group: { _id: "$branch", count: { $sum: 1 } } }, { $sort: { _id: 1 } }]),
       Asset.aggregate([{ $match: { ...match, assignedDepartment: { $ne: null } } }, { $group: { _id: "$assignedDepartment", count: { $sum: 1 } } }]),
+      // Who holds something now, for the "Assigned to" filter (2026-11-28) — only people it would find.
+      Asset.aggregate([{ $match: { ...match, assignedTo: { $ne: null } } }, { $group: { _id: "$assignedTo", count: { $sum: 1 } } }]),
     ]);
+    const holders = new Map(
+      (await Employee.find({ _id: { $in: people.map((p) => p._id) } }).select("name employeeCode").lean())
+        .map((e) => [String(e._id), { name: String(e.name ?? ""), code: String(e.employeeCode ?? "") }])
+    );
     // Only the departments that hold something, named — the filter offers what would match.
     const names = new Map(
       (await Department.find({ _id: { $in: departments.map((d) => d._id) } }).select("name").lean())
@@ -84,6 +91,10 @@ export class AssetService {
       departments: departments
         .filter((d) => names.has(String(d._id)))
         .map((d) => ({ value: String(d._id), label: names.get(String(d._id))!, count: d.count }))
+        .sort((a, b) => a.label.localeCompare(b.label)),
+      people: people
+        .filter((p) => holders.has(String(p._id)))
+        .map((p) => ({ value: String(p._id), label: holders.get(String(p._id))!.name, sub: holders.get(String(p._id))!.code, count: p.count }))
         .sort((a, b) => a.label.localeCompare(b.label)),
     };
   }
@@ -116,8 +127,18 @@ export class AssetService {
     const filter: Record<string, unknown> = { ...orgFilter() };
     if (query.status) filter.status = query.status;
     if (query.category) filter.category = query.category;
-    if (query.assignedTo) filter.assignedTo = query.assignedTo;
-    if (query.assignedDepartment) filter.assignedDepartment = query.assignedDepartment;
+    // One or several people and departments (2026-11-28: "filter assigned to … multiple select") — any of them.
+    const and: Record<string, unknown>[] = [];
+    const idList = (v?: string) => (v ?? "").split(",").map((x) => x.trim()).filter((x) => /^[a-f0-9]{24}$/i.test(x));
+    const people = idList(query.assignedTo), departments = idList(query.assignedDepartment);
+    const heldBy = [
+      ...(people.length ? [{ assignedTo: people.length === 1 ? people[0] : { $in: people } }] : []),
+      ...(departments.length ? [{ assignedDepartment: departments.length === 1 ? departments[0] : { $in: departments } }] : []),
+    ];
+    if (heldBy.length === 1) Object.assign(filter, heldBy[0]);
+    else if (heldBy.length > 1) and.push({ $or: heldBy });
+    // An id that isn't one finds nothing, rather than everything.
+    if ((query.assignedTo && !people.length) || (query.assignedDepartment && !departments.length)) filter._id = null;
     if (query.holder === "person") filter.assignedTo = filter.assignedTo ?? { $ne: null };
     if (query.holder === "department") filter.assignedDepartment = filter.assignedDepartment ?? { $ne: null };
     if (query.branch) filter.branch = query.branch;
@@ -154,12 +175,15 @@ export class AssetService {
       ];
     }
 
+    if (and.length) filter.$and = and;
+
     const sortable = new Set(["name", "assetTag", "category", "status", "purchaseDate", "createdAt"]);
     const sortField = query.sortBy && sortable.has(query.sortBy) ? query.sortBy : "createdAt";
     const sortDir = query.sortOrder === "asc" ? 1 : -1;
 
     const [records, total] = await Promise.all([
-      Asset.find(filter).populate(POP).sort({ [sortField]: sortDir }).skip(skip).limit(limit),
+      // _id breaks ties: rows added in the same instant (an import) would otherwise repeat or go missing between pages.
+      Asset.find(filter).populate(POP).sort({ [sortField]: sortDir, _id: sortDir }).skip(skip).limit(limit),
       Asset.countDocuments(filter),
     ]);
     return { records, pagination: buildPagination(total, page, limit) };
