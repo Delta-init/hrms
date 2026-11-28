@@ -34,6 +34,8 @@ export const useAssetFacets = (enabled = true) =>
         branches: { value: string; count: number }[];
         /** Departments that hold something. */
         departments?: { value: string; label: string; count: number }[];
+        /** People who hold something now — the "Assigned to" filter. */
+        people?: { value: string; label: string; sub?: string; count: number }[];
       }>>("/assets/facets")).data.data!,
     enabled,
   });

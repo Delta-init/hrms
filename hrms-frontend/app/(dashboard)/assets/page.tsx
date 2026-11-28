@@ -23,6 +23,8 @@ import { ReceiveProcurementDialog } from "@/components/procurement/ReceiveProcur
 import { IssueAssetDialog } from "@/components/assets/IssueAssetDialog";
 import { ReturnAssetDialog } from "@/components/assets/ReturnAssetDialog";
 import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
+import { Pagination } from "@/components/shared/Pagination";
+import { AssetHolderFilter, type HolderKey } from "@/components/assets/AssetHolderFilter";
 import { getInitials, cn } from "@/lib/utils";
 import {
   assetCategoryLabel, ASSET_CONDITION_LABELS, ASSET_STATUS_LABELS, PROCUREMENT_STATUS_LABELS, PROCUREMENT_KIND_LABELS,
@@ -75,16 +77,27 @@ export default function AssetsPage() {
   const [status, setStatus] = useState(ALL);
   const [category, setCategory] = useState(ALL);
   const [branch, setBranch] = useState(ALL);
-  /** Held by: everyone, people only, departments only, or one department ("dept:<id>"). */
+  /** Held by: everyone, people only, or departments only. */
   const [heldBy, setHeldBy] = useState(ALL);
+  /** Assigned to: any of these people ("p:<id>") and departments ("d:<id>") — 2026-11-28. */
+  const [holders, setHolders] = useState<HolderKey[]>([]);
   const [search, setSearch] = useState("");
-  const params: Record<string, string> = { limit: "200" };
+  // One page at a time from the server (2026-11-28) — before, the first 200 and no way past them.
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(25);
+  const params: Record<string, string> = { page: String(page), limit: String(limit) };
   if (status !== ALL) params.status = status;
   if (category !== ALL) params.category = category;
   if (branch !== ALL) params.branch = branch;
   if (heldBy === "person" || heldBy === "department") params.holder = heldBy;
-  else if (heldBy.startsWith("dept:")) params.assignedDepartment = heldBy.slice(5);
+  const pickedPeople = holders.filter((h) => h.startsWith("p:")).map((h) => h.slice(2));
+  const pickedDepartments = holders.filter((h) => h.startsWith("d:")).map((h) => h.slice(2));
+  if (pickedPeople.length) params.assignedTo = pickedPeople.join(",");
+  if (pickedDepartments.length) params.assignedDepartment = pickedDepartments.join(",");
   if (search) params.search = search;
+  // A new filter starts again at page 1.
+  const filtersOnly = JSON.stringify({ status, category, branch, heldBy, holders, search });
+  useEffect(() => { setPage(1); }, [filtersOnly]);
 
   const { data, isLoading, isFetching } = useAssets(canView ? params : undefined);
   const { data: facets } = useAssetFacets(canView);
@@ -278,11 +291,12 @@ export default function AssetsPage() {
                   <SelectItem value={ALL}>Anyone</SelectItem>
                   <SelectItem value="person">People</SelectItem>
                   <SelectItem value="department">Departments</SelectItem>
-                  {(facets?.departments ?? []).map((d) => (
-                    <SelectItem key={d.value} value={`dept:${d.value}`}>{d.label} ({d.count})</SelectItem>
-                  ))}
                 </SelectContent>
               </Select>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label className="text-xs text-muted-foreground">Assigned to</Label>
+              <AssetHolderFilter value={holders} onChange={setHolders} people={facets?.people ?? []} departments={facets?.departments ?? []} className="w-[200px]" />
             </div>
           </Card>
 
@@ -436,6 +450,9 @@ export default function AssetsPage() {
                 </tbody>
               </table>
             </div>
+          </Card>
+          <Card className="overflow-hidden">
+            <Pagination pagination={data?.pagination} page={page} limit={limit} onPageChange={setPage} onLimitChange={(n) => { setLimit(n); setPage(1); }} label="assets" />
           </Card>
         </div>
       ))}
