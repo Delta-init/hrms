@@ -97,6 +97,13 @@ const leaveRequestSchema = new Schema<ILeaveRequest>(
      * request, cancelling an approved one. Each with who, when and why, because
      * the approval trail only records the decisions the workflow made.
      */
+    /**
+     * Comp-off leave: the worked days (approved comp-off credits) it is taken
+     * against — asked for at applying since 2026-11-28, so every comp-off day off
+     * says which day worked it pays back. A live (pending/approved) request holds
+     * them; one rejected or cancelled lets them go. Empty on requests made before.
+     */
+    compOffCredits: { type: [{ type: Schema.Types.ObjectId, ref: "CompOffCredit" }], default: [] },
     statusHistory: {
       type: [new Schema({
         from: { type: String, required: true },

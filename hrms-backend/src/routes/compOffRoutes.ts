@@ -1,7 +1,7 @@
 import { Router } from "express";
 import {
   grantCompOff, getCompOffCredits, revokeCompOffCredit,
-  getCompOffSuggestions, getMyCompOffBalance, getMyCompOffCredits, getCompOffBalanceFor,
+  getCompOffSuggestions, getMyCompOffBalance, getMyCompOffCredits, getCompOffBalanceFor, getMyCompOffDays, getCompOffDaysFor,
   requestCompOff, approveCompOff, approveManyCompOff, rejectCompOff,
 } from "../controllers/compOffController.js";
 import { authenticate } from "../middleware/auth.js";
@@ -14,6 +14,8 @@ router.use(authenticate);
 // required. Distinct from /credits below, which lists everyone's.
 router.get("/mine", getMyCompOffBalance);
 router.get("/mine/credits", getMyCompOffCredits);
+// Worked days still free to take as comp-off leave — the leave form asks which one.
+router.get("/mine/days", getMyCompOffDays);
 // Asking for a day back — pending until HR approves it below.
 router.post("/mine/requests", requestCompOff);
 
@@ -26,6 +28,7 @@ router.post("/credits/approve", checkPermission("leave", "approve"), approveMany
 router.post("/credits/:id/approve", checkPermission("leave", "approve"), approveCompOff);
 router.post("/credits/:id/reject", checkPermission("leave", "approve"), rejectCompOff);
 router.delete("/credits/:id", checkPermission("leave", "approve"), revokeCompOffCredit);
+router.get("/:userId/days", checkPermission("leave", "approve"), getCompOffDaysFor);
 router.get("/:userId", checkPermission("leave", "approve"), getCompOffBalanceFor);
 
 export default router;

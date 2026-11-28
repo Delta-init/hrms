@@ -31,7 +31,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { getInitials, cn } from "@/lib/utils";
 import { canActOnWorkflowStep, workflowStepLabel } from "@/lib/workflow";
-import { LEAVE_TYPE_LABELS, type LeaveRequest, type LeaveStatus, type LeaveType, leaveTypeLabel, BUILTIN_LEAVE_TYPES, type Holiday } from "@/types";
+import { LEAVE_TYPE_LABELS, type LeaveRequest, type LeaveStatus, type LeaveType, leaveTypeLabel, workedDaysLabel, BUILTIN_LEAVE_TYPES, type Holiday } from "@/types";
 
 const ALL = "__all__";
 const statusStyles: Record<LeaveStatus, string> = {
@@ -69,7 +69,7 @@ function SimpleLeaveTable({ leaves, loading, emptyText, canApprove, onReview, re
               return (
                 <tr key={l._id} className="hover:bg-muted/30">
                   <td className="px-5 py-3.5"><div className="flex items-center gap-3"><div className="flex h-9 w-9 items-center justify-center rounded-full bg-primary text-xs font-bold text-primary-foreground">{getInitials(name)}</div><span className="font-medium">{name}</span></div></td>
-                  <td className="px-5 py-3.5">{leaveTypeLabel(l.type)}<CertificateStatus leave={l} meId={meId} /></td>
+                  <td className="px-5 py-3.5">{leaveTypeLabel(l.type)}<WorkedDays leave={l} /><CertificateStatus leave={l} meId={meId} /></td>
                   <td className="px-5 py-3.5 text-xs text-muted-foreground">{fmtDate(l.startDate, l.timeZone)} → {fmtDate(l.endDate, l.timeZone)}</td>
                   <td className="px-5 py-3.5 font-medium">{l.days}</td>
                   <td className="px-5 py-3.5">
@@ -158,7 +158,7 @@ export default function LeavePage() {
       id: "employee", label: "Employee", alwaysVisible: true,
       render: (l) => { const name = l.user && typeof l.user === "object" ? l.user.name : "—"; return <div className="flex items-center gap-3"><div className="flex h-9 w-9 items-center justify-center rounded-full bg-primary text-xs font-bold text-primary-foreground">{getInitials(name)}</div><span className="font-medium">{name}</span></div>; },
     },
-    { id: "type", label: "Type", sortKey: "type", render: (l) => <>{leaveTypeLabel(l.type)}{l.halfDay && <span className="ml-1 text-xs text-muted-foreground">(½)</span>}<CertificateStatus leave={l} meId={user?._id} /></> },
+    { id: "type", label: "Type", sortKey: "type", render: (l) => <>{leaveTypeLabel(l.type)}{l.halfDay && <span className="ml-1 text-xs text-muted-foreground">(½)</span>}<WorkedDays leave={l} /><CertificateStatus leave={l} meId={user?._id} /></> },
     { id: "dates", label: "Dates", sortKey: "startDate", render: (l) => <span className="text-xs text-muted-foreground">{fmtDate(l.startDate, l.timeZone)} → {fmtDate(l.endDate, l.timeZone)}</span> },
     { id: "days", label: "Days", sortKey: "days", render: (l) => <span className="font-medium">{l.days}</span> },
     {
@@ -236,7 +236,7 @@ export default function LeavePage() {
           exportName="leave-requests"
           exportMapper={(l) => ({
             Employee: l.user && typeof l.user === "object" ? l.user.name : "",
-            Type: leaveTypeLabel(l.type), Start: fmtDate(l.startDate, l.timeZone), End: fmtDate(l.endDate, l.timeZone),
+            Type: leaveTypeLabel(l.type), "Worked day(s)": workedDaysLabel(l), Start: fmtDate(l.startDate, l.timeZone), End: fmtDate(l.endDate, l.timeZone),
             Days: l.days, HalfDay: l.halfDay ? "Yes" : "No", Status: l.status,
             ReviewedBy: typeof l.reviewedBy === "object" && l.reviewedBy ? l.reviewedBy.name : "",
           })}
@@ -329,7 +329,13 @@ export default function LeavePage() {
         isPending={withdrawing}
         onConfirm={() => withdrawTarget && withdrawLeave(withdrawTarget._id, { onSuccess: () => setWithdrawTarget(null) })}
       />
-      <ReviewDialog open={!!review} onOpenChange={(o) => !o && setReview(null)} action={review?.action ?? "approved"} subject={review ? `${review.leave.user && typeof review.leave.user === "object" ? review.leave.user.name : ""} · ${leaveTypeLabel(review.leave.type)}` : undefined} isPending={reviewing} onConfirm={(note) => review && reviewLeave({ id: review.leave._id, data: { status: review.action, reviewNote: note || undefined } }, { onSuccess: () => setReview(null) })} />
+      <ReviewDialog open={!!review} onOpenChange={(o) => !o && setReview(null)} action={review?.action ?? "approved"} subject={review ? `${review.leave.user && typeof review.leave.user === "object" ? review.leave.user.name : ""} · ${leaveTypeLabel(review.leave.type)}${workedDaysLabel(review.leave) ? ` · worked ${workedDaysLabel(review.leave)}` : ""}` : undefined} isPending={reviewing} onConfirm={(note) => review && reviewLeave({ id: review.leave._id, data: { status: review.action, reviewNote: note || undefined } }, { onSuccess: () => setReview(null) })} />
     </div>
   );
+}
+
+/** Comp-off leave: the day(s) worked it pays back, under its type. Nothing for older requests or other types. */
+function WorkedDays({ leave }: { leave: LeaveRequest }) {
+  const label = leave.type === "comp_off" ? workedDaysLabel(leave) : "";
+  return label ? <span className="block text-xs text-muted-foreground">Worked {label}</span> : null;
 }

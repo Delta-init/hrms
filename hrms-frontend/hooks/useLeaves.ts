@@ -39,7 +39,7 @@ export const useCreateLeave = () => {
       const res = await api.post<ApiResponse<LeaveRequest>>("/leaves", data);
       return res.data.data!;
     },
-    onSuccess: () => { qc.invalidateQueries({ queryKey: LEAVE_KEY }); toast.success("Leave request created"); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: LEAVE_KEY }); qc.invalidateQueries({ queryKey: ["comp-off-my-balance"] }); toast.success("Leave request created"); },
     onError: (e) => toast.error(errMsg(e, "Failed to create leave request")),
   });
 };
@@ -51,7 +51,7 @@ export const useUpdateLeave = () => {
       const res = await api.put<ApiResponse<LeaveRequest>>(`/leaves/${id}`, data);
       return res.data.data!;
     },
-    onSuccess: () => { qc.invalidateQueries({ queryKey: LEAVE_KEY }); toast.success("Leave request updated"); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: LEAVE_KEY }); qc.invalidateQueries({ queryKey: ["comp-off-my-balance"] }); toast.success("Leave request updated"); },
     onError: (e) => toast.error(errMsg(e, "Failed to update leave request")),
   });
 };

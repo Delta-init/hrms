@@ -10,7 +10,7 @@ import type { PaginationQuery, LeaveType } from "../types/index.js";
 import { buildPagination } from "../utils/response.js";
 import { DEFAULT_WORK_DAYS } from "../utils/schedule.js";
 import { scoped, orgFilter, getOrgId } from "../utils/orgContext.js";
-import { compOffBalanceFor } from "./compOffService.js";
+import { compOffBalanceFor, assertCompOffDaysCover } from "./compOffService.js";
 import { beginWorkflowState, resolveReviewOutcome, assertNotSelfReview } from "./approvalWorkflowService.js";
 import { notifyDepartmentHead } from "./departmentHeadService.js";
 import { holidayScope, workModeOfUser } from "../utils/holidayScope.js";
@@ -308,6 +308,8 @@ export class LeaveService {
         );
       }
     }
+    // Which day worked each comp-off day off pays back — asked for, required (2026-11-28).
+    const compOffCredits = input.type === "comp_off" ? await assertCompOffDaysCover(input.user, input.compOffCredits, days) : [];
 
     const workflow = await beginWorkflowState("leave");
     const leave = await LeaveRequest.create({
@@ -320,6 +322,7 @@ export class LeaveService {
       days,
       timeZone: input.timeZone,
       reason: input.reason,
+      compOffCredits,
       // A certified request always starts waiting — for its certificate first.
       status: certified ? "pending" : input.status ?? "pending",
       ...(certified ? { certificateDueAt: new Date(Date.now() + CERTIFICATE_WINDOW_MS) } : {}),
@@ -425,6 +428,7 @@ export class LeaveService {
         .populate("user", "name email designation")
         .populate("reviewedBy", "name email")
         .populate("statusHistory.by", "name")
+        .populate("compOffCredits", "date amount")
         .sort({ [sortField]: sortDir })
         .skip(skip)
         .limit(limit)
@@ -444,6 +448,7 @@ export class LeaveService {
     const record = await LeaveRequest.findOne(scoped({ _id: id }))
       .populate("user", "name email designation")
       .populate("reviewedBy", "name email")
+      .populate("compOffCredits", "date amount")
       .lean();
     if (!record) throw Object.assign(new Error("Leave request not found"), { statusCode: 404 });
     return withCertificateLink(record as never);
@@ -532,6 +537,18 @@ export class LeaveService {
 
     const owner = await User.findOne(scoped({ _id: record.user })).populate("workSchedule", "workDays name");
     await assertLeaveAllowed(record.user, (await scheduleFor(record.user, owner ?? undefined))?.name, record.type, record.startDate, record.days, id);
+
+    // Comp-off: the worked days still cover it, checked again when anything that decides that moved.
+    if (record.type === "comp_off") {
+      const moved = input.compOffCredits !== undefined || input.type !== undefined || input.startDate !== undefined || input.endDate !== undefined || input.halfDay !== undefined;
+      if (moved && (record.status === "pending" || record.status === "approved")) {
+        record.compOffCredits = (await assertCompOffDaysCover(
+          String(record.user), input.compOffCredits ?? (record.compOffCredits ?? []).map(String), record.days, id,
+        )) as never;
+      }
+    } else if (record.compOffCredits?.length) {
+      record.compOffCredits = [] as never;
+    }
 
     await record.save();
     return LeaveRequest.findById(id)
@@ -676,6 +693,10 @@ export class LeaveService {
         startDate: { $lte: record.endDate }, endDate: { $gte: record.startDate },
       })).select("_id").lean();
       if (clash) throw Object.assign(new Error("Another live request covers these dates — cancel that one first"), { statusCode: 409 });
+      // Brought back to life: its worked days may have gone to another request meanwhile.
+      if (record.type === "comp_off" && record.compOffCredits?.length && from !== "pending" && from !== "approved") {
+        await assertCompOffDaysCover(String(record.user), record.compOffCredits.map(String), record.days, id);
+      }
     }
     if (to === "approved") {
       if (certified && !record.certificate) {
