@@ -35,15 +35,15 @@ export function OneTimeDialog({ open, onOpenChange, adjustment, defaultMonth }: 
 
   const { register, handleSubmit, control, reset, watch, formState: { errors } } = useForm<OneTimeFormValues>({
     resolver: zodResolver(oneTimeFormSchema),
-    defaultValues: { employee: "", kind: "payment", label: "", amount: 0, month: defaultMonth || thisMonth(), notes: "", payVia: "payslip" },
+    defaultValues: { employee: "", kind: "payment", label: "", amount: 0, month: defaultMonth || thisMonth(), notes: "", payVia: "payslip", finalSettlement: false },
   });
 
   useEffect(() => {
     if (!open) return;
     if (adjustment) {
-      reset({ employee: idOf(adjustment.employee), kind: adjustment.kind, label: adjustment.label, amount: adjustment.amount, month: adjustment.month, notes: adjustment.notes ?? "", payVia: adjustment.payVia ?? "payslip" });
+      reset({ employee: idOf(adjustment.employee), kind: adjustment.kind, label: adjustment.label, amount: adjustment.amount, month: adjustment.month, notes: adjustment.notes ?? "", payVia: adjustment.payVia ?? "payslip", finalSettlement: !!adjustment.finalSettlement });
     } else {
-      reset({ employee: "", kind: "payment", label: "", amount: 0, month: defaultMonth || thisMonth(), notes: "", payVia: "payslip" });
+      reset({ employee: "", kind: "payment", label: "", amount: 0, month: defaultMonth || thisMonth(), notes: "", payVia: "payslip", finalSettlement: false });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, adjustment, defaultMonth]);
@@ -55,7 +55,8 @@ export function OneTimeDialog({ open, onOpenChange, adjustment, defaultMonth }: 
   const viaLocked = isEditing;
 
   const onSubmit = (data: OneTimeFormValues) => {
-    const payload = { ...data, notes: data.notes || undefined, payVia: data.kind === "payment" ? data.payVia : "payslip" };
+    const viaFinance = data.kind === "payment" && data.payVia === "finance";
+    const payload = { ...data, notes: data.notes || undefined, payVia: data.kind === "payment" ? data.payVia : "payslip", finalSettlement: viaFinance && !!data.finalSettlement };
     if (isEditing) update({ id: adjustment._id, data: payload }, { onSuccess: () => onOpenChange(false) });
     else create(payload, { onSuccess: () => onOpenChange(false) });
   };
@@ -132,6 +133,20 @@ export function OneTimeDialog({ open, onOpenChange, adjustment, defaultMonth }: 
                   : "Added to the payslip for the payout month and paid with salary."}
               </p>
             </div>
+          )}
+
+          {kind === "payment" && payVia === "finance" && (
+            <Controller name="finalSettlement" control={control} render={({ field }) => (
+              <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-border p-3 hover:bg-muted/40">
+                <input type="checkbox" className="mt-0.5 h-4 w-4 accent-primary" checked={!!field.value} onChange={(e) => field.onChange(e.target.checked)} />
+                <span className="space-y-0.5">
+                  <span className="block text-sm font-medium">Final settlement</span>
+                  <span className="block text-[11px] text-muted-foreground">
+                    This settles everything with them, last days&rsquo; salary included. They&rsquo;re left out of payroll from this month on, so they aren&rsquo;t paid twice.
+                  </span>
+                </span>
+              </label>
+            )} />
           )}
 
           <div className="space-y-1.5">

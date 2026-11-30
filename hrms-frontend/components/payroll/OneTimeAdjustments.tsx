@@ -1,7 +1,7 @@
 "use client";
 import { useState } from "react";
 import { Plus, Pencil, Trash2, Loader2, Coins } from "lucide-react";
-import { useOneTimeAdjustments, useDeleteOneTime } from "@/hooks/useOneTimeAdjustments";
+import { useOneTimeAdjustments, useDeleteOneTime, useUpdateOneTime } from "@/hooks/useOneTimeAdjustments";
 import { useAuth } from "@/hooks/useAuth";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -37,6 +37,7 @@ export function OneTimeAdjustments() {
   const { data, isLoading, isFetching } = useOneTimeAdjustments(params);
   const rows = (data?.data ?? []) as OneTimeAdjustment[];
   const { mutate: remove, isPending: deleting } = useDeleteOneTime();
+  const { mutate: update, isPending: updating } = useUpdateOneTime();
 
   const [dialogOpen, setDialogOpen] = useState(false);
   const [selected, setSelected] = useState<OneTimeAdjustment | null>(null);
@@ -97,7 +98,26 @@ export function OneTimeAdjustments() {
                         {ONE_TIME_KIND_LABELS[a.kind]}
                       </span>
                     </td>
-                    <td className="px-4 py-3">{a.label}</td>
+                    <td className="px-4 py-3">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span>{a.label}</span>
+                        {a.finalSettlement && (
+                          <span className="inline-flex items-center rounded-full border border-violet-500/20 bg-violet-500/10 px-2 py-0.5 text-[11px] font-medium text-violet-700 dark:text-violet-300" title="Left out of payroll from this month on">
+                            Final settlement
+                          </span>
+                        )}
+                      </div>
+                      {canEdit && a.kind === "payment" && a.payVia === "finance" && a.financeStatus !== "with_finance" && (
+                        <button
+                          type="button"
+                          className="mt-0.5 text-[11px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline disabled:opacity-50"
+                          disabled={updating}
+                          onClick={() => update({ id: a._id, data: { finalSettlement: !a.finalSettlement } })}
+                        >
+                          {a.finalSettlement ? "Not a final settlement" : "Mark as final settlement"}
+                        </button>
+                      )}
+                    </td>
                     <td className={cn("px-4 py-3 text-right font-medium tabular-nums", a.kind === "payment" ? "text-emerald-600" : "text-red-600")}>
                       {a.kind === "payment" ? "+" : "−"}{money(a.amount, e?.currency)}
                     </td>

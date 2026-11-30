@@ -1202,6 +1202,18 @@ export interface PayrollRunRow {
 export interface PayrollRun {
   month: string;
   rows: PayrollRunRow[];
+  /** People a final settlement already paid off, left out of this run — with any payslip they still have for it. */
+  leftOut?: PayrollLeftOut[];
+}
+export interface PayrollLeftOut {
+  employee: { _id: string; name: string; employeeCode?: string };
+  label: string;
+  amount: number;
+  month: string;
+  financeStatus: "paid" | "with_finance";
+  paymentRef?: string | null;
+  paidOn?: string | null;
+  payslip?: { _id: string; status: string } | null;
 }
 
 /** One salary-sheet figure set: the sheet's, or the system's for comparison. */
@@ -1282,6 +1294,8 @@ export interface OneTimeAdjustment {
   paymentMethod?: string;
   paymentRef?: string;
   financeNote?: string;
+  /** Settles everything with the person: payroll leaves them out from its month on. */
+  finalSettlement?: boolean;
   createdAt: string;
   updatedAt: string;
 }

@@ -66,6 +66,12 @@ const oneTimeAdjustmentSchema = new Schema<IOneTimeAdjustment>(
     paymentRef: { type: String, trim: true, maxlength: 120, default: "" },
     financeNote: { type: String, trim: true, maxlength: 500, default: "" },
     financeDecidedAt: { type: Date, default: null },
+    /**
+     * This payment settles everything with the person (2026-11-30: "final settlement done … they will not [be in] the
+     * payroll"). Finance-paid only. Once it is paid or with finance, payroll leaves them out from its month on — the
+     * settlement already pays their last days, so a payslip would pay them twice.
+     */
+    finalSettlement: { type: Boolean, default: false },
   },
   { timestamps: true, versionKey: false }
 );
