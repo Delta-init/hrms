@@ -131,7 +131,7 @@ function StoreTab({ me, onRedeemed }: { me: DgoMe; onRedeemed: () => void }) {
       {shown.length === 0 ? (
         <Notice icon={Gift} text={data.rewards.length ? "Nothing in this category right now." : "The store is empty for now. HR is adding rewards — check back soon."} />
       ) : (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
+        <div className="grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5">
           {shown.map((r) => <RewardCard key={r.id} reward={r} canSpend={!!me.employee} onRedeem={() => setRedeeming(r)} />)}
         </div>
       )}
@@ -156,35 +156,79 @@ function RewardPhoto({ reward, className }: { reward: Pick<DgoReward, "photoUrl"
   );
 }
 
+/**
+ * A store card (2026-11-30: "product card need to be more better … card grid columns need to be more"): a square
+ * photo on a soft tile, shown whole (product shots, so nothing is cropped), lifting and zooming a touch on hover;
+ * name and description held to two lines each so every card in a row is the same height; the price, how much of it
+ * the person's points cover, and a full-width Redeem.
+ */
 function RewardCard({ reward: r, canSpend, onRedeem }: { reward: DgoReward; canSpend: boolean; onRedeem: () => void }) {
   const gone = outOfStock(r);
+  const covered = r.affordable ? 100 : r.points > 0 ? Math.max(0, Math.min(99, Math.floor(((r.points - r.short) / r.points) * 100))) : 0;
   return (
-    <Card className="flex flex-col overflow-hidden">
-      <div className="relative">
-        <RewardPhoto reward={r} className="aspect-[4/3] w-full" />
-        <span className="absolute left-2 top-2 rounded-full bg-background/90 px-2 py-0.5 text-[11px] font-medium shadow-sm">{r.category}</span>
-        {r.stockMode === "limited" && !gone && (r.stock ?? 0) <= 5 && (
-          <span className="absolute right-2 top-2 rounded-full bg-orange-500 px-2 py-0.5 text-[11px] font-semibold text-white">Only {r.stock} left</span>
-        )}
+    <div
+      className={cn(
+        "group flex flex-col overflow-hidden rounded-2xl border border-border/70 bg-card shadow-sm transition-all duration-300",
+        "hover:-translate-y-1 hover:border-border hover:shadow-xl hover:shadow-black/5 dark:hover:shadow-black/30",
+        gone && "opacity-75",
+      )}
+    >
+      <div className="relative overflow-hidden border-b border-border/50 bg-white dark:bg-muted/30">
+        <div className="aspect-square w-full p-4 sm:p-6">
+          <RewardPhoto
+            reward={r}
+            className="h-full w-full rounded-lg object-contain mix-blend-multiply transition-transform duration-500 ease-out group-hover:scale-[1.06] dark:mix-blend-normal"
+          />
+        </div>
+        <span className="absolute left-2.5 top-2.5 rounded-full bg-background/85 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground shadow-sm backdrop-blur">
+          {r.category}
+        </span>
+        {gone ? (
+          <span className="absolute right-2.5 top-2.5 rounded-full bg-foreground/80 px-2 py-0.5 text-[10px] font-semibold text-background">Out of stock</span>
+        ) : r.stockMode === "limited" && (r.stock ?? 0) <= 5 ? (
+          <span className="absolute right-2.5 top-2.5 rounded-full bg-orange-500 px-2 py-0.5 text-[10px] font-semibold text-white">Only {r.stock} left</span>
+        ) : null}
       </div>
-      <div className="flex flex-1 flex-col gap-2 p-4">
-        <p className="font-semibold leading-snug">{r.name}</p>
-        {r.description && <p className="line-clamp-3 text-sm text-muted-foreground">{r.description}</p>}
-        <div className="mt-auto flex items-end justify-between gap-2 pt-2">
+
+      <div className="flex flex-1 flex-col gap-1.5 p-3 sm:p-4">
+        <p className="line-clamp-2 text-sm font-semibold leading-snug sm:text-[15px]" title={r.name}>{r.name}</p>
+        {r.description && <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground" title={r.description}>{r.description}</p>}
+
+        <div className="mt-auto space-y-2.5 pt-3">
           <div>
-            <p className="text-lg font-bold tabular-nums text-amber-600 dark:text-amber-400">{formatPoints(r.points)} pts</p>
-            <p className="text-xs text-muted-foreground">worth {formatAed(r.aed)}</p>
+            <p className="text-lg font-bold tabular-nums leading-tight tracking-tight sm:text-xl">
+              {formatPoints(r.points)}
+              <span className="ml-1 text-xs font-medium text-amber-600 dark:text-amber-400">pts</span>
+            </p>
+            <p className="whitespace-nowrap text-[11px] tabular-nums text-muted-foreground">worth {formatAed(r.aed)}</p>
           </div>
+
+          {canSpend && !gone && (
+            <div className="space-y-1">
+              <div className="h-1 overflow-hidden rounded-full bg-muted">
+                <div
+                  className={cn("h-full rounded-full transition-all duration-700", r.affordable ? "bg-emerald-500" : "bg-amber-500")}
+                  style={{ width: `${covered}%` }}
+                />
+              </div>
+              <p className={cn("truncate text-[11px]", r.affordable ? "font-medium text-emerald-600 dark:text-emerald-400" : "text-muted-foreground")}>
+                {r.affordable ? "You can get this" : `${covered}% there · ${formatPoints(r.short)} to go`}
+              </p>
+            </div>
+          )}
+
           {gone ? (
-            <Button size="sm" variant="outline" disabled>Out of stock</Button>
+            <Button size="sm" variant="outline" className="w-full rounded-xl" disabled>Out of stock</Button>
           ) : !canSpend ? null : r.affordable ? (
-            <Button size="sm" onClick={onRedeem}><ShoppingBag className="h-4 w-4" /> Redeem</Button>
+            <Button size="sm" className="w-full rounded-xl" onClick={onRedeem}><ShoppingBag className="h-4 w-4" /> Redeem</Button>
           ) : (
-            <Button size="sm" variant="outline" disabled title="Earn more points to get this">You need {formatPoints(r.short)} more</Button>
+            <Button size="sm" variant="outline" className="w-full rounded-xl" disabled title={`Earn ${formatPoints(r.short)} more points to get this`}>
+              <span className="truncate">Need {formatPoints(r.short)} more</span>
+            </Button>
           )}
         </div>
       </div>
-    </Card>
+    </div>
   );
 }
 
