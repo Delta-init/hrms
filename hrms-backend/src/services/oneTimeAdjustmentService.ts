@@ -53,6 +53,7 @@ export class OneTimeAdjustmentService {
       amount: input.amount,
       month: input.month,
       notes: input.notes,
+      finalSettlement: viaFinance && !!input.finalSettlement,
       applied: false,
       createdBy,
     });
@@ -88,6 +89,21 @@ export class OneTimeAdjustmentService {
   async update(id: string, input: UpdateOneTimeInput) {
     const record = await OneTimeAdjustment.findOne(scoped({ _id: id }));
     if (!record) throw Object.assign(new Error("Adjustment not found"), { statusCode: 404 });
+    // Ticking or unticking "final settlement" alone moves no money — only whether payroll covers the person — so it is
+    // allowed whatever finance has done with it and whatever month is locked.
+    const { finalSettlement, ...moneyInput } = input;
+    if (finalSettlement !== undefined) {
+      if (finalSettlement && (record.kind !== "payment" || record.payVia !== "finance")) {
+        throw Object.assign(new Error("A final settlement is a payment finance pays"), { statusCode: 400 });
+      }
+      if (Object.values(moneyInput).every((v) => v === undefined)) {
+        record.finalSettlement = finalSettlement;
+        await record.save();
+        return OneTimeAdjustment.findById(id).populate(POP);
+      }
+      record.finalSettlement = finalSettlement;
+    }
+    input = moneyInput;
     if (record.payVia === "finance") {
       if (record.financeStatus !== "with_finance") throw Object.assign(new Error(`Finance has already ${record.financeStatus === "paid" ? "paid" : "rejected"} this`), { statusCode: 400 });
       // Kind is fixed: a deduction cannot be paid by finance.

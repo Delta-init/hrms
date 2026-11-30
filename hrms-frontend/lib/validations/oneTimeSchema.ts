@@ -9,6 +9,8 @@ export const oneTimeFormSchema = z.object({
   notes: z.string().max(300).optional(),
   /** Payments: with salary on the payslip, or paid directly by finance. */
   payVia: z.enum(["payslip", "finance"]),
+  /** Finance payments: this settles everything with the person, so payroll leaves them out from its month on. */
+  finalSettlement: z.boolean().optional(),
 });
 
 export type OneTimeFormValues = z.infer<typeof oneTimeFormSchema>;

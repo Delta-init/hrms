@@ -1725,6 +1725,8 @@ export interface IOneTimeAdjustment extends Document {
   paymentRef?: string;
   financeNote?: string;
   financeDecidedAt?: Date | null;
+  /** Settles everything with the person: payroll leaves them out from its month on. */
+  finalSettlement?: boolean;
 }
 
 // ─── Deduction removal request ───────────────────────────────────────────────

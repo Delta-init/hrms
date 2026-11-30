@@ -12,9 +12,14 @@ export const createOneTimeSchema = z.object({
   notes: z.string().max(300).optional(),
   /** Payments only: "finance" sends it to finance to pay directly, off the payslip. */
   payVia: z.enum(["payslip", "finance"]).optional(),
+  /** Settles everything with the person — finance-paid payments only. */
+  finalSettlement: z.boolean().optional(),
 }).refine((v) => v.kind === "payment" || v.payVia !== "finance", {
   message: "Only a payment can be sent to finance to pay",
   path: ["payVia"],
+}).refine((v) => !v.finalSettlement || (v.kind === "payment" && v.payVia === "finance"), {
+  message: "A final settlement is a payment finance pays",
+  path: ["finalSettlement"],
 });
 
 export const updateOneTimeSchema = z.object({
@@ -23,6 +28,8 @@ export const updateOneTimeSchema = z.object({
   amount: z.coerce.number().min(0).optional(),
   month: month.optional(),
   notes: z.string().max(300).optional().nullable(),
+  /** Can be changed at any time, even after finance paid it: it moves no money, only who payroll covers. */
+  finalSettlement: z.boolean().optional(),
 });
 
 export type CreateOneTimeInput = z.infer<typeof createOneTimeSchema>;

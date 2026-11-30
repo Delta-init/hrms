@@ -28,6 +28,7 @@ import { usePayrollBatch } from "@/hooks/usePayrollBatch";
 import {
   PAYSLIP_STATUS_LABELS, HR_SETTABLE_PAYSLIP_STATUSES,
   type PayrollRunRow, type PayslipStatus, type HrSettablePayslipStatus,
+  type PayrollLeftOut,
 } from "@/types";
 
 const statusStyles: Record<PayslipStatus, string> = {
@@ -251,6 +252,8 @@ export function PayrollRun() {
           ))}
         </div>
       </Card>
+
+      {(data?.leftOut?.length ?? 0) > 0 && <SettledLeftOut people={data!.leftOut!} />}
 
       {selectedIds.length > 0 && (
         <Card className="flex flex-wrap items-center gap-2 border-primary/30 bg-primary/5 p-3">
@@ -590,5 +593,43 @@ function Row({ r, canEdit, canGenerate, canDelete, selected, onToggle, onAdd, on
         )}
       </td>
     </tr>
+  );
+}
+
+/**
+ * Who a final settlement left out of this run (2026-11-30: "final settlement done … they will not [be in] the
+ * payroll"), said here so nobody vanishes without a word — and a warning for any who still have a payslip this month.
+ */
+function SettledLeftOut({ people }: { people: PayrollLeftOut[] }) {
+  const [open, setOpen] = useState(false);
+  const withSlip = people.filter((p) => p.payslip);
+  const fmt = (n: number) => n.toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+  return (
+    <Card className={cn("p-3 text-sm", withSlip.length ? "border-amber-500/40 bg-amber-500/5" : "border-violet-500/20 bg-violet-500/5")}>
+      <button type="button" onClick={() => setOpen((o) => !o)} className="flex w-full items-center justify-between gap-2 text-left">
+        <span>
+          <span className="font-medium">{people.length} left out — final settlement paid</span>
+          {withSlip.length > 0 && <span className="ml-2 text-amber-700 dark:text-amber-400">· {withSlip.length} still {withSlip.length === 1 ? "has a payslip" : "have payslips"} this month</span>}
+        </span>
+        <span className="text-xs text-muted-foreground">{open ? "Hide" : "Show"}</span>
+      </button>
+      {open && (
+        <ul className="mt-2 space-y-1.5 border-t border-border/60 pt-2">
+          {people.map((p) => (
+            <li key={p.employee._id} className="flex flex-wrap items-baseline gap-x-2 text-xs">
+              <span className="font-medium text-foreground">{p.employee.name}</span>
+              <span className="text-muted-foreground">{p.employee.employeeCode}</span>
+              <span className="text-muted-foreground">· {p.label} AED {fmt(p.amount)} · {p.financeStatus === "paid" ? `paid${p.paymentRef ? ` ${p.paymentRef}` : ""}` : "with finance"}</span>
+              {p.payslip && (
+                <span className="font-medium text-amber-700 dark:text-amber-400">
+                  · has a {p.payslip.status} payslip for this month — {p.payslip.status === "draft" ? "remove it under Payslips" : "check it isn't paid twice"}
+                </span>
+              )}
+            </li>
+          ))}
+          <li className="pt-1 text-[11px] text-muted-foreground">To pay one of them here after all, untick &ldquo;Final settlement&rdquo; on their payment under One-time.</li>
+        </ul>
+      )}
+    </Card>
   );
 }

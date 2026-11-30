@@ -330,6 +330,30 @@ function allocateRecoveries(
  * their window, and they would come back in every run for ever.
  */
 async function payrollRosterFilter(month: string): Promise<Record<string, unknown>> {
+  const settled = (await settledFor(month)).map((s) => s.employee);
+  const filter = await rosterBeforeSettlements(month);
+  return settled.length ? { $and: [filter, { _id: { $nin: settled } }] } : filter;
+}
+
+/**
+ * The people a final settlement already paid off by `month` (2026-11-30: "final settlement done … they will not [be
+ * in] the payroll"): a one-time payment ticked "final settlement", paid by finance or still with finance, for this
+ * month or an earlier one. The settlement pays their last days, so a payslip would pay them twice — payroll leaves them
+ * out. One finance refused doesn't count.
+ */
+type SettledRow = { employee: unknown; amount: number; label: string; month: string; financeStatus: string; paymentRef?: string; paidOn?: Date | null };
+
+async function settledFor(month: string): Promise<SettledRow[]> {
+  const rows = await OneTimeAdjustment.find(scoped({
+    finalSettlement: true, kind: "payment", payVia: "finance",
+    financeStatus: { $in: ["paid", "with_finance"] }, month: { $lte: month },
+  })).select("employee amount label month financeStatus paymentRef paidOn").sort({ month: 1 }).lean<SettledRow[]>();
+  const byEmployee = new Map<string, SettledRow>();
+  for (const r of rows) byEmployee.set(String(r.employee), r);
+  return [...byEmployee.values()];
+}
+
+async function rosterBeforeSettlements(month: string): Promise<Record<string, unknown>> {
   const left = await Employee.find(scoped({ status: hasLeftFilter() })).select("_id joiningDate").lean();
   if (!left.length) return { status: stillHere() };
 
@@ -503,6 +527,13 @@ export class PayslipService {
     if (existing) throw Object.assign(new Error("A payslip already exists for this employee and month"), { statusCode: 409 });
     if (await PayrollMute.exists(scoped({ employee: input.employee, month: input.month }))) {
       throw Object.assign(new Error(`${emp.name} is muted for ${input.month} — no salary and no deductions. Unmute them first.`), { statusCode: 409 });
+    }
+    const settlement = (await settledFor(input.month)).find((s) => String(s.employee) === String(input.employee));
+    if (settlement) {
+      throw Object.assign(new Error(
+        `${emp.name} was paid a final settlement (${settlement.label}${settlement.paymentRef ? `, ${settlement.paymentRef}` : ""}) — a payslip would pay them twice. ` +
+        "Untick \"Final settlement\" on that payment under One-time if they should be paid here."
+      ), { statusCode: 409 });
     }
 
     // Auto-derived lines are recomputed here rather than trusted from the form,
@@ -1351,7 +1382,27 @@ export class PayslipService {
         muted: null,
       };
     });
-    return { month, rows };
+
+    // Who a final settlement left out, said on the run rather than gone without a word — and any payslip they still
+    // have for the month, which a settlement would pay twice.
+    const settled = await settledFor(month);
+    let leftOut: Array<Record<string, unknown>> = [];
+    if (settled.length) {
+      const found = await Employee.find(scoped({ _id: { $in: settled.map((s) => s.employee) } })).select("name employeeCode")
+        .lean<Array<{ _id: unknown; name?: string; employeeCode?: string }>>();
+      const people = new Map(found.map((e) => [String(e._id), e]));
+      leftOut = settled.map((s) => {
+        const e = people.get(String(s.employee));
+        const slip = existMap.get(String(s.employee));
+        return {
+          employee: { _id: s.employee, name: e?.name ?? "", employeeCode: e?.employeeCode ?? "" },
+          label: s.label, amount: s.amount, month: s.month, financeStatus: s.financeStatus,
+          paymentRef: s.paymentRef || null, paidOn: s.paidOn ?? null,
+          payslip: slip ? { _id: String(slip._id), status: slip.status } : null,
+        };
+      });
+    }
+    return { month, rows, leftOut };
   }
 
   /**
