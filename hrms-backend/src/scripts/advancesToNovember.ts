@@ -17,6 +17,7 @@
  *
  *   bun src/scripts/advancesToNovember.ts                                  list what it would move
  *   bun src/scripts/advancesToNovember.ts --apply --expect N               move them (refused unless exactly N)
+ *   bun src/scripts/advancesToNovember.ts --skip EXP-00639 …               leave that one where it is (repeatable)
  *   bun src/scripts/advancesToNovember.ts --undo <backup.json>             list what would go back
  *   bun src/scripts/advancesToNovember.ts --undo <backup.json> --apply     put them back to December
  *
@@ -39,6 +40,10 @@ const APPLY = args.includes("--apply");
 const valueOf = (flag: string) => { const i = args.indexOf(flag); return i >= 0 ? args[i + 1] : undefined; };
 const EXPECT = valueOf("--expect");
 const UNDO = valueOf("--undo");
+/** --skip <ref> (repeatable): leave that advance where it is (2026-11-30: Maneesh's stays on December as it was). */
+const SKIP = new Set(args.flatMap((a, i) => (a === "--skip" && args[i + 1] ? [args[i + 1]!.toUpperCase()] : [])));
+const unknownSkip = [...SKIP].filter((r) => !REFS.includes(r));
+if (unknownSkip.length) { console.error(`✗ --skip ${unknownSkip.join(", ")} isn't one of the named advances. Nothing changed.`); process.exit(1); }
 
 type Id = mongoose.Types.ObjectId;
 type Advance = { _id: Id; organization?: Id | null; employee: Id; user?: Id; amount: number; currency?: string; status: string; months?: number | null; startMonth?: string | null; financeRef?: string; loan?: Id | null; hrReviewedBy?: Id | null; raisedBy?: Id | null };
@@ -113,6 +118,7 @@ async function run() {
   let done = 0;
 
   for (const ref of REFS) {
+    if (SKIP.has(ref)) { console.log(`  ${ref}: skipped (--skip) — left as it is`); continue; }
     const list = byRef.get(ref) ?? [];
     if (list.length !== 1) { problems.push(`${ref}: ${list.length ? `${list.length} advances carry this ref` : "no advance with this finance ref"}`); continue; }
     const a = list[0]!;
@@ -149,7 +155,7 @@ async function run() {
   if (todo.length) console.log(`  In all: AED ${total.toFixed(2)}`);
   if (problems.length) fail(`Can't move them — sort these out first:\n  ${problems.join("\n  ")}`);
 
-  if (!APPLY) { console.log(`\nNothing changed. To move them: bun src/scripts/advancesToNovember.ts --apply --expect ${todo.length}`); return; }
+  if (!APPLY) { console.log(`\nNothing changed. To move them: bun src/scripts/advancesToNovember.ts ${[...SKIP].map((r) => `--skip ${r} `).join("")}--apply --expect ${todo.length}`); return; }
   if (EXPECT === undefined || Number(EXPECT) !== todo.length) fail(`--expect ${EXPECT ?? "(missing)"} doesn't match the ${todo.length} found. Read the list, then pass --expect ${todo.length}.`);
   if (!todo.length) { console.log("\nNothing to move."); return; }
 
@@ -166,7 +172,7 @@ async function run() {
   for (const { a, l } of todo) {
     const r1 = await advances.updateOne({ _id: a._id, startMonth: FROM, status: "approved" }, { $set: { startMonth: TO, updatedAt: new Date() } });
     if (!r1.modifiedCount) { console.log(`  ${a.financeRef}: changed while this ran — left`); continue; }
-    await loans.updateOne({ _id: l._id, amountRepaid: { $in: [0, null] } }, {
+    await loans.updateOne({ _id: l._id, amountRepaid: { $in: [0, null] as never } }, {
       $set: { disbursedDate: midMonth(TO), ...(l.notes ? { notes: l.notes.replace(`from ${FROM}`, `from ${TO}`) } : {}), updatedAt: new Date() },
     });
     moved++;
