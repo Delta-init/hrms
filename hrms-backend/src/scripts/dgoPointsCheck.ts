@@ -735,6 +735,15 @@ check("an adjustment needs a reason to reject", (await refused(inOrg(() => contr
 await inOrg(() => control.decideAdjustment(vFin2b, small.adjustment.id, false, "Not needed"));
 const recAdj = await inOrg(() => reportsSvc.reconciliation(vFin1b, month));
 check("this month shows +400 adjusted, and still adds up", recAdj.totals.adjusted === 400 && recAdj.equationHolds && recAdj.wallets.matches, recAdj.totals);
+const vSuper = { ...vFin1b, superAdmin: true };
+const omarS = await wallet(omar);
+const superAdj = await inOrg(() => control.proposeAdjustment(vSuper, { employeeId: omar.emp, points: 20, reason: "Awarded by management", requestId: rid() }));
+check("a super admin's own proposal shows Approve for them, not for Fin1", superAdj.adjustment.canDecide === true);
+await inOrg(() => control.decideAdjustment(vSuper, superAdj.adjustment.id, true));
+check("…and a super admin approves it themselves: +20 moves", (await wallet(omar)) === omarS + 20);
+const superOwn = await DgoAdjustment.create({ organization: org._id, employee: new mongoose.Types.ObjectId(fin1.emp), user: new mongoose.Types.ObjectId(vFin1b.userId), employeeName: "Fin1", points: 5, reason: "x", status: "pending", proposedBy: new mongoose.Types.ObjectId(vFin2b.userId), proposedByName: "Fin2", idempotencyKey: rid() });
+check("a super admin still can't approve their own points", (await refused(inOrg(() => control.decideAdjustment(vSuper, String(superOwn._id), true)), /your own points/)) === "");
+await inOrg(() => control.decideAdjustment(vFin2b, String(superOwn._id), false, "test"));
 
 /* ------------------------------------------------------------------ */
 console.log("\n23. Allowance overrides: two finance people, kept when recounted");

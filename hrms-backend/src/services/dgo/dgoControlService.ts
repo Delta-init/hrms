@@ -37,8 +37,9 @@ interface AdjustmentDoc {
 function whyCannotDecideAdjustment(v: DgoViewer, a: AdjustmentDoc): string | null {
   if (a.status !== "pending") return "Already decided";
   if (!can(v, "dgoBudgets", "approve")) return "Waiting for finance";
-  if (String(a.proposedBy) === v.userId) return "You proposed it, so someone else decides";
   if ((v.employee && v.employee._id === String(a.employee)) || (a.user && String(a.user) === v.userId)) return "These are your own points, so someone else decides";
+  // A super admin may approve their own proposal (the user, 2026-12-04); everyone else needs a second person.
+  if (String(a.proposedBy) === v.userId && !v.superAdmin) return "You proposed it, so someone else decides";
   return null;
 }
 
