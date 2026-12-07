@@ -89,13 +89,13 @@ async function requireInFinance(month: string) {
 
 export class FinanceAdjustmentService {
   /**
-   * Apply a set of additions and deductions, then rebuild every payslip they
-   * touched.
+   * Apply a set of additions and deductions, then put them on every payslip
+   * they touch.
    *
-   * Recomputed per employee rather than per item, so somebody receiving three
-   * additions has their payslip rebuilt once and the allocator sees all three
-   * together — which matters, because what a month can afford depends on the
-   * total, not on the order the items happened to arrive in.
+   * Per employee rather than per item, so somebody receiving three items has
+   * them set against their pay together — what a month can afford depends on
+   * the total, not on the order the items happened to arrive in. The rest of
+   * the payslip is not worked out again (2026-12-07).
    */
   async apply(month: string, items: FinanceAdjustmentInput[], settle: FinanceSettle[] = []) {
     await requireInFinance(month);
@@ -150,7 +150,8 @@ export class FinanceAdjustmentService {
     const outcomes: AdjustmentOutcome[] = [];
     const settleOf = new Map(settle.map((x) => [x.employeeId, x]));
     for (const employeeId of employeeIds) {
-      const result = await payslips.recompute(slipByEmployee.get(employeeId)!);
+      // Only accounts' own lines move: the payslip HR handed over stays as it is (2026-12-07, applyFinanceItems).
+      const result = await payslips.applyFinanceItems(slipByEmployee.get(employeeId)!);
       // Somebody finance has paid some of: paid in full now, or owed again (2026-11-06).
       const s = settleOf.get(employeeId);
       const payslipStatus = s ? await settleAfterFinanceChange(month, result.payslipId, result.after.net, s) : undefined;
@@ -197,18 +198,19 @@ export class FinanceAdjustmentService {
 
     const employeeId = String(row.employee);
     const slip = await Payslip.findOne(scoped({ month, employee: employeeId })).select("_id status").lean();
+    const gone = { id: String(row._id), kind: row.kind as "payment" | "deduction", label: row.label, amount: row.amount };
     await OneTimeAdjustment.deleteOne({ _id: row._id });
-    // Its line comes off the payslip first. A payslip worked out from attendance keeps every earning it can't trace to
-    // a source as one HR typed by hand, and with the row gone this one can't be traced — its money stayed on the payslip
-    // (2026-11-01). Another item with the same label is still a source, so the rebuild puts that one back.
-    if (slip && row.kind === "payment") {
-      await Payslip.updateOne({ _id: slip._id }, { $pull: { earnings: { label: row.label } } });
-    }
 
-    // The payslip is rebuilt after the row is gone, so the allocator never sees
-    // it. Deleting without rebuilding would leave its money in the payslip with
-    // nothing behind it.
-    const result = slip ? await payslips.recompute(String(slip._id)) : null;
+    // Its own line comes off, and accounts' other items are set against the pay that is left — nothing else on the
+    // payslip moves (2026-12-07, applyFinanceItems). The row is gone first, so it is never counted again. Should the
+    // payslip not stand without it, the row is put back and nothing has changed.
+    let result: Awaited<ReturnType<PayslipService["applyFinanceItems"]>> | null = null;
+    try {
+      result = slip ? await payslips.applyFinanceItems(String(slip._id), gone) : null;
+    } catch (e) {
+      await OneTimeAdjustment.create(row.toObject());
+      throw e;
+    }
     const payslipStatus = result && settle ? await settleAfterFinanceChange(month, result.payslipId, result.after.net, settle) : undefined;
     return { message: `Removed "${row.label}"`, externalId, recomputed: result, ...(payslipStatus !== undefined ? { payslipStatus } : {}) };
   }

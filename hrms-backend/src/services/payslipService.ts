@@ -837,6 +837,104 @@ export class PayslipService {
   }
 
   /**
+   * Accounts' own additions and deductions put on a payslip HR has handed over — and nothing else moved (the user,
+   * 2026-12-07: "freeze it").
+   *
+   * Until now accounts' items went through recompute(), which works the whole payslip out again from attendance, the
+   * salary structure and the loan book as they are that day. So adding a commission also changed the loss of pay,
+   * dropped a deduction HR had typed, or collected an advance — a payslip HR had issued, and finance had sometimes
+   * already paid, said something else afterwards (2026-12-04: 17 of November's 93; 2026-12-07: somebody paid 2,500
+   * whose payslip then read 2,033.33).
+   *
+   * Here the payslip is taken as it stands. Accounts' lines come off it and go back on as their items now say:
+   * every addition whole; each deduction, oldest first, as far as the pay left can cover and never below zero — the
+   * rest stays owed on the item, as before. Every other line, the days, and what was carried forward stay exactly as
+   * HR handed them over.
+   *
+   * `removed` is an item accounts just withdrew: its row is already gone, so its line is found by what it was.
+   */
+  async applyFinanceItems(payslipId: string, removed?: { id: string; kind: "payment" | "deduction"; label: string; amount: number }) {
+    const record = await Payslip.findOne(scoped({ _id: payslipId }));
+    if (!record) throw Object.assign(new Error("Payslip not found"), { statusCode: 404 });
+
+    const employeeId = String(record.employee);
+    const before = { gross: record.grossPay, deductions: record.totalDeductions, net: record.netPay };
+    const items = await OneTimeAdjustment.find(scoped({ employee: employeeId, month: record.month, source: "finance", waived: { $ne: true } })).sort({ createdAt: 1 });
+    const mine = new Set(items.map((i) => String(i._id)));
+    if (removed) mine.add(removed.id);
+
+    const earnings = (record.earnings as unknown as Line[]).map((l) => ({ label: l.label, amount: l.amount }));
+    const deductions = (record.deductions as unknown as Line[]).map((l) => ({ label: l.label, amount: l.amount }));
+    /** One line off: the one with this label and amount, else the one with this label. */
+    const takeOff = (lines: Line[], label: string, amount: number) => {
+      let at = lines.findIndex((l) => l.label === label && Math.abs(l.amount - amount) < 0.005);
+      if (at === -1) at = lines.findIndex((l) => l.label === label);
+      if (at !== -1) lines.splice(at, 1);
+    };
+
+    // Accounts' lines come off. An addition has a line once this payslip has taken it; a deduction, for what this
+    // payslip recovered of it.
+    const isThis = (p: unknown) => String(p ?? "") === String(record._id);
+    for (const it of items) if (it.kind === "payment" && it.applied && isThis(it.payslip)) takeOff(earnings, it.label, it.amount);
+    if (removed?.kind === "payment") takeOff(earnings, removed.label, removed.amount);
+    const labelOf = new Map(items.map((i) => [String(i._id), i.label]));
+    if (removed) labelOf.set(removed.id, removed.label);
+    const kept: Recovery[] = [];
+    const handedBack: Array<{ adjustmentId: string; amount: number }> = [];
+    for (const r of (record.recoveries ?? []) as unknown as Recovery[]) {
+      if (r.kind === "adjustment" && mine.has(String(r.ref))) {
+        takeOff(deductions, labelOf.get(String(r.ref)) ?? "", r.amount);
+        handedBack.push({ adjustmentId: String(r.ref), amount: r.amount });
+      } else kept.push({ kind: r.kind, ref: r.ref, amount: r.amount });
+    }
+
+    // …and go back on as the items say now.
+    const payments = items.filter((i) => i.kind === "payment" && i.payVia !== "finance");
+    for (const it of payments) earnings.push({ label: it.label, amount: it.amount });
+    const gross = r2(earnings.reduce((a, l) => a + (l.amount || 0), 0));
+    let available = r2(gross - deductions.reduce((a, l) => a + (l.amount || 0), 0));
+    if (available < -0.005) {
+      throw Object.assign(
+        new Error("Without this the payslip's deductions would be more than its pay. Take a deduction off first, or ask HR to change the payslip."),
+        { statusCode: 409 }
+      );
+    }
+    const taken: Array<{ adjustmentId: string; amount: number }> = [];
+    const back = new Map<string, number>();
+    for (const h of handedBack) back.set(h.adjustmentId, r2((back.get(h.adjustmentId) ?? 0) + h.amount));
+    for (const it of items.filter((i) => i.kind === "deduction")) {
+      const id = String(it._id);
+      // What it still wants once this payslip's own share is handed back: other months' recoveries stay theirs.
+      const want = r2(it.amount - Math.max(0, (it.appliedAmount ?? 0) - (back.get(id) ?? 0)));
+      const amount = r2(Math.min(Math.max(0, want), Math.max(0, available)));
+      if (amount <= 0) continue;
+      available = r2(available - amount);
+      deductions.push({ label: it.label, amount });
+      kept.push({ kind: "adjustment", ref: id, amount });
+      taken.push({ adjustmentId: id, amount });
+    }
+
+    record.earnings = earnings as never;
+    record.deductions = deductions as never;
+    record.recoveries = kept as never;
+    await record.save();
+
+    // The items' own books: this payslip's old share handed back (a withdrawn item's row is gone, and is skipped),
+    // then what it takes now.
+    if (handedBack.length) await reverseAdjustmentRecoveries(handedBack);
+    if (taken.length) await recordAdjustmentRecoveries(taken, String(record._id));
+    if (payments.length) await markOneTimeApplied(payments.map((p) => String(p._id)), String(record._id));
+
+    return {
+      payslipId: String(record._id),
+      employeeId,
+      before,
+      after: { gross: record.grossPay, deductions: record.totalDeductions, net: record.netPay },
+      deferred: record.deferred ?? 0,
+    };
+  }
+
+  /**
    * Move a selection of payslips to one status. Only the status moves — the
    * amounts and everything recovered against them are left alone, so this is
    * safe to run over a whole month at once.
