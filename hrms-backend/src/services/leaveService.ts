@@ -428,6 +428,8 @@ export class LeaveService {
         .populate("user", "name email designation")
         .populate("reviewedBy", "name email")
         .populate("statusHistory.by", "name")
+        // Who approved each step, for the "Approved by … · time" line (2026-12-08).
+        .populate("approvalTrail.by", "name")
         .populate("compOffCredits", "date amount")
         .sort({ [sortField]: sortDir })
         .skip(skip)
