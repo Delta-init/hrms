@@ -4,7 +4,8 @@
  * The rule (the user, 2026-10-23, the later word on the day): a record of
  * something already bought needs no approval at all — it stands as entered,
  * ordered or received, and never goes to finance. A new request waits for HR,
- * then goes to finance; nobody approves their own, a Super Admin included.
+ * then goes to finance; nobody approves their own, a Super Admin included. Since
+ * 2026-12-08 a request raised by an HR approver (or Super Admin) goes straight to finance.
  *
  *   - a new request waits for HR ("requested"); a bought record is ordered or received at once;
  *   - only requests tell the approvers, never the one who raised it;
@@ -71,37 +72,41 @@ const boss = await person("Boss", superRole._id);  // Super Admin
 const svc = new ProcurementService();
 const make = (by: string, over: Record<string, unknown> = {}) => inOrg(() => svc.create({ item: "Laptop", quantity: 1, estimatedCost: 4000, ...over } as never, by)) as Promise<any>;
 
-console.log("\n1. A request waits; a bought record stands as entered");
-const req = await make(hira, { kind: "new", item: "Monitor" });
-check("a new request waits for HR", req.status === "requested" && req.kind === "new");
+console.log("\n1. A request waits; one an HR approver raised goes to finance; a bought record stands as entered");
+const req = await make(sam, { kind: "new", item: "Monitor" });
+check("Sam's new request waits for HR", req.status === "requested" && req.kind === "new");
+const hiraOwn = await make(hira, { kind: "new", item: "Panadol" });
+check("Hira (HR approver) raises one: straight to finance, as reviewed by her", hiraOwn.status === "hr_approved" && String(hiraOwn.hrReviewedBy?._id ?? hiraOwn.hrReviewedBy) === hira, hiraOwn.status);
+const bossOwn = await make(boss, { kind: "new", item: "Desk" });
+check("…and a Super Admin's too", bossOwn.status === "hr_approved", bossOwn.status);
 const bought = await make(hira, { kind: "existing", item: "Chairs", status: "received" });
 check("an already-bought record is received at once — no approval", bought.status === "received", bought.status);
 const plain = await make(sam, { kind: "existing", item: "Kettle" });
 check("…and one entered without a status is ordered at once", plain.status === "ordered", plain.status);
 const told = await Notification.find({}).lean<any[]>();
 const to = (n: any) => String(n.recipient ?? n.user ?? "");
-check("Hamid is told of Hira's request", told.some((n) => /Monitor/.test(String(n.title)) && to(n) === hamid), JSON.stringify(told.map((n) => [to(n), n.title])));
+check("Hira and Hamid are asked about Sam's request", told.some((n) => /Monitor/.test(String(n.title)) && to(n) === hamid) && told.some((n) => /Monitor/.test(String(n.title)) && to(n) === hira), JSON.stringify(told.map((n) => [to(n), n.title])));
+check("Hamid is told Hira's went to finance — not asked to approve it", told.some((n) => /Panadol.*sent to finance/.test(String(n.title)) && to(n) === hamid) && !told.some((n) => /Panadol requested/.test(String(n.title))), JSON.stringify(told.map((n) => n.title)));
 check("…nobody is asked about the bought records", !told.some((n) => /Chairs|Kettle/.test(String(n.title))), JSON.stringify(told.map((n) => n.title)));
-check("…and Hira is never asked about her own", !told.some((n) => to(n) === hira && /Monitor/.test(String(n.title))));
+check("…and Sam is never asked about his own", !told.some((n) => to(n) === sam && /Monitor/.test(String(n.title))));
 
 console.log("\n2. Never by the one who raised it");
-let why = await refused(inOrg(() => svc.review(req._id, { decision: "approve" } as never, hira)), /another member/);
-check("Hira can't approve her own request", !why, why);
-const bossOwn = await make(boss, { kind: "new", item: "Desk" });
-why = await refused(inOrg(() => svc.review(bossOwn._id, { decision: "approve" } as never, boss)), /another member/);
-check("nor a Super Admin theirs", !why, why);
-check("…and nothing moved", (await Procurement.countDocuments({ status: "requested" })) === 2);
+const legacy = await Procurement.create({ organization: org._id, kind: "new", item: "Old request", quantity: 1, status: "requested", requestedBy: new mongoose.Types.ObjectId(hira) } as never) as any;
+let why = await refused(inOrg(() => svc.review(String(legacy._id), { decision: "approve" } as never, hira)), /another member/);
+check("an older request Hira raised, still waiting: she can't approve it herself", !why, why);
+why = await refused(inOrg(() => svc.review(hiraOwn._id, { decision: "approve" } as never, hamid)), /already been decided/);
+check("one already sent to finance has nothing left for HR", !why, why);
 
 console.log("\n3. Another member decides; bought records are in no queue");
 let done: any = await inOrg(() => svc.review(req._id, { decision: "approve" } as never, hamid));
-check("Hamid approves Hira's request: on to finance", done.status === "hr_approved" && String(done.hrReviewedBy?._id ?? done.hrReviewedBy) === hamid);
+check("Hamid approves Sam's request: on to finance", done.status === "hr_approved" && String(done.hrReviewedBy?._id ?? done.hrReviewedBy) === hamid);
 const queue = await svc.listForFinance(String(org._id));
 const ids = (queue as any[]).map((r) => String(r._id));
-check("finance's queue has the request, not the bought record", ids.includes(String(req._id)) && !ids.includes(String(bought._id)), JSON.stringify(ids));
+check("finance's queue has both requests, not the bought record", ids.includes(String(req._id)) && ids.includes(String(hiraOwn._id)) && !ids.includes(String(bought._id)), JSON.stringify(ids));
 why = await refused(inOrg(() => svc.review(bought._id, { decision: "approve" } as never, hamid)), /already been decided/);
 check("a bought record has nothing to approve", !why, why);
-done = await inOrg(() => svc.review(bossOwn._id, { decision: "reject", note: "Not now" } as never, hira));
-check("the Super Admin's own request decided by someone else: rejected", done.status === "rejected" && done.rejectedBy === "hr");
+done = await inOrg(() => svc.review(String(legacy._id), { decision: "reject", note: "Not now" } as never, hamid));
+check("the older one decided by someone else: rejected", done.status === "rejected" && done.rejectedBy === "hr");
 why = await refused(inOrg(() => svc.review(req._id, { decision: "approve" } as never, hira)), /already been decided/);
 check("decided once only", !why, why);
 
@@ -110,6 +115,9 @@ const again = await make(sam, { kind: "new", item: "Fan" });
 await inOrg(() => svc.review(again._id, { decision: "reject" } as never, hamid));
 const back: any = await inOrg(() => svc.resubmit(again._id, { item: "Fan (pedestal)" } as never));
 check("a refused request resubmitted waits again", back.status === "requested" && back.resubmitCount === 1);
+await Procurement.updateOne({ _id: hiraOwn._id }, { $set: { status: "rejected", rejectedBy: "finance" } });
+const hiraBack: any = await inOrg(() => svc.resubmit(hiraOwn._id, { quantity: 2 } as never));
+check("Hira's, refused by finance and resubmitted: back to finance, not HR", hiraBack.status === "hr_approved" && hiraBack.resubmitCount === 1, hiraBack.status);
 why = await refused(inOrg(() => svc.update(again._id, { status: "cancelled" } as never)), /approving it, not by editing/);
 check("a waiting request can't be edited out of approval", !why, why);
 const req2 = await make(sam, { kind: "new", item: "Printer" });
