@@ -26,9 +26,16 @@ const nameOf = (v: unknown) => (v && typeof v === "object" ? String((v as { name
 const when = (iso?: string | null) => (iso ? new Date(iso).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" }) : "—");
 const money = (n: number, c: string) => `${c} ${n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const thisMonth = () => new Date().toISOString().slice(0, 7);
-const nextMonth = () => {
-  const d = new Date();
-  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1)).toISOString().slice(0, 7);
+/**
+ * The salary an advance comes out of by default: the month it was asked for
+ * (the user, 2026-12-08: "if I request an advance in Nov it will deduct from
+ * November salary") — or this month, once that one has passed. HR can still pick later.
+ */
+const recoveryMonthFor = (askedAt?: string | null) => {
+  const now = thisMonth();
+  if (!askedAt) return now;
+  const asked = new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", timeZone: "Asia/Dubai" }).format(new Date(askedAt)).slice(0, 7);
+  return asked > now ? asked : now;
 };
 
 const STATUS_TONE: Record<SalaryAdvanceStatus, string> = {
@@ -240,11 +247,11 @@ function Queue() {
   const { mutate: review, isPending: reviewing } = useReviewAdvance();
   const [deciding, setDeciding] = useState<SalaryAdvance | null>(null);
   const [months, setMonths] = useState("1");
-  const [startMonth, setStartMonth] = useState(nextMonth());
+  const [startMonth, setStartMonth] = useState(thisMonth());
   const [note, setNote] = useState("");
   const [refusing, setRefusing] = useState<SalaryAdvance | null>(null);
 
-  useEffect(() => { if (deciding) { setMonths("1"); setStartMonth(nextMonth()); setNote(""); } }, [deciding]);
+  useEffect(() => { if (deciding) { setMonths("1"); setStartMonth(recoveryMonthFor(deciding.createdAt)); setNote(""); } }, [deciding]);
   useEffect(() => { if (refusing) setNote(""); }, [refusing]);
   const m = Math.max(1, Math.min(12, Number(months) || 1));
 
@@ -384,14 +391,14 @@ function RaiseForEmployeeDialog({ open, onOpenChange }: { open: boolean; onOpenC
   const [reason, setReason] = useState("");
   const [neededBy, setNeededBy] = useState("");
   const [months, setMonths] = useState("1");
-  const [startMonth, setStartMonth] = useState(nextMonth());
+  const [startMonth, setStartMonth] = useState(thisMonth());
   const [note, setNote] = useState("");
   const { data: elig, isFetching: checking } = useEmployeeAdvanceEligibility(employee || undefined);
   const { mutate: raise, isPending } = useRaiseAdvanceForEmployee();
 
   useEffect(() => {
     if (!open) return;
-    setEmployee(""); setAmount(""); setReason(""); setNeededBy(""); setMonths("1"); setStartMonth(nextMonth()); setNote("");
+    setEmployee(""); setAmount(""); setReason(""); setNeededBy(""); setMonths("1"); setStartMonth(thisMonth()); setNote("");
   }, [open]);
 
   const value = Number(amount);
