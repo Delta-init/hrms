@@ -3,9 +3,9 @@ import { useState } from "react";
 import { motion } from "framer-motion";
 import {
   CalendarClock, Plus, Pencil, Trash2, Loader2, Check, X,
-  CalendarDays, PartyPopper, ListChecks, CalendarRange, Inbox, Send, Wallet, CalendarPlus,
+  CalendarDays, PartyPopper, ListChecks, CalendarRange, Inbox, Send, Wallet, CalendarPlus, Undo2,
 } from "lucide-react";
-import { useLeaves, useMyLeaves, useReviewLeave, useDeleteLeave, useWithdrawLeave, useHolidays, useDeleteHoliday } from "@/hooks/useLeaves";
+import { useLeaves, useMyLeaves, useReviewLeave, useDeleteLeave, useWithdrawLeave, useHolidays, useDeleteHoliday, useSetLeaveStatus } from "@/hooks/useLeaves";
 import { useAuth } from "@/hooks/useAuth";
 import { useTableQuery } from "@/hooks/useTableQuery";
 import { DateRangeFilter } from "@/components/shared/DateRangeFilter";
@@ -22,6 +22,11 @@ import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
 import { ReviewDialog } from "@/components/shared/ReviewDialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  ResponsiveDialog, ResponsiveDialogContent, ResponsiveDialogHeader,
+  ResponsiveDialogTitle, ResponsiveDialogDescription, ResponsiveDialogFooter,
+} from "@/components/ui/responsive-dialog";
 import { Card } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -42,14 +47,80 @@ const statusStyles: Record<LeaveStatus, string> = {
 };
 const fmtDate = (iso: string, tz?: string) => new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "short", year: "numeric", timeZone: tz }).format(new Date(iso));
 
+/** When it was raised / decided, in Dubai time: "08 Dec, 10:32". */
+const fmtWhen = (iso?: string | null) => iso
+  ? new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "Asia/Dubai" }).format(new Date(iso))
+  : "";
+const nameOf = (v: unknown) => (v && typeof v === "object" ? (v as { name?: string }).name ?? "" : "");
+const leaveOwnerId = (l: LeaveRequest) => (l.user && typeof l.user === "object" ? l.user._id : String(l.user ?? ""));
+
+/** "Requested 08 Dec, 10:32" under the dates (2026-12-08). */
+function RaisedAt({ leave }: { leave: LeaveRequest }) {
+  return leave.createdAt ? <span className="block text-[11px] text-muted-foreground">Requested {fmtWhen(leave.createdAt)}</span> : null;
+}
+
+/**
+ * Who decided it and when, under the status: each workflow step's approver
+ * (department head, HR …), or the one reviewer, then any later change HR made
+ * by hand — a revoke shows as "Cancelled by … · time".
+ */
+function DecidedBy({ leave }: { leave: LeaveRequest }) {
+  const lines: string[] = [];
+  for (const t of leave.approvalTrail ?? []) {
+    lines.push(`${t.action === "approved" ? "Approved" : "Rejected"} by ${nameOf(t.by) || t.roleName || "approver"}${t.roleName && nameOf(t.by) ? ` (${t.roleName})` : ""} · ${fmtWhen(t.at)}`);
+  }
+  if (!leave.approvalTrail?.length && leave.reviewedAt && (leave.status === "approved" || leave.status === "rejected")) {
+    lines.push(`${leave.status === "approved" ? "Approved" : "Rejected"}${nameOf(leave.reviewedBy) ? ` by ${nameOf(leave.reviewedBy)}` : ""} · ${fmtWhen(leave.reviewedAt)}`);
+  }
+  for (const h of leave.statusHistory ?? []) {
+    const word = h.to === "cancelled" && h.from === "approved" ? "Revoked" : h.to[0].toUpperCase() + h.to.slice(1);
+    lines.push(`${word} by ${nameOf(h.by) || "HR"} · ${fmtWhen(h.at)}`);
+  }
+  if (!lines.length) return null;
+  return <>{lines.map((t, i) => <span key={i} className="block text-[11px] text-muted-foreground">{t}</span>)}</>;
+}
+
+/** HR takes back an approval — whoever gave it — with a reason the employee sees. */
+function RevokeDialog({ leave, onOpenChange }: { leave: LeaveRequest | null; onOpenChange: (open: boolean) => void }) {
+  const [note, setNote] = useState("");
+  const { mutate: setStatus, isPending } = useSetLeaveStatus();
+  const who = leave ? nameOf(leave.user) : "";
+  return (
+    <ResponsiveDialog open={!!leave} onOpenChange={(o) => { if (!o) setNote(""); onOpenChange(o); }}>
+      <ResponsiveDialogContent desktopClassName="max-w-sm">
+        <ResponsiveDialogHeader>
+          <ResponsiveDialogTitle>Revoke approved leave</ResponsiveDialogTitle>
+          {leave && (
+            <ResponsiveDialogDescription className="px-4 pt-1 sm:px-0">
+              {who} · {leaveTypeLabel(leave.type)} · {fmtDate(leave.startDate, leave.timeZone)} → {fmtDate(leave.endDate, leave.timeZone)}. It becomes Cancelled and {who || "the employee"} is told why.
+            </ResponsiveDialogDescription>
+          )}
+        </ResponsiveDialogHeader>
+        <div className="space-y-2 px-4 sm:px-0">
+          <Label htmlFor="revokeNote">Reason (required)</Label>
+          <Textarea id="revokeNote" rows={3} maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Why the approval is taken back — the employee sees this" />
+        </div>
+        <ResponsiveDialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isPending}>Cancel</Button>
+          <Button className="bg-red-600 hover:bg-red-700" disabled={isPending || note.trim().length < 3}
+            onClick={() => leave && setStatus({ id: leave._id, status: "cancelled", note: `Approval revoked: ${note.trim()}` }, { onSuccess: () => { setNote(""); onOpenChange(false); } })}>
+            {isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Undo2 className="h-4 w-4" />}Revoke
+          </Button>
+        </ResponsiveDialogFooter>
+      </ResponsiveDialogContent>
+    </ResponsiveDialog>
+  );
+}
+
 // Simple table for Approvals / My tabs (bounded lists).
-function SimpleLeaveTable({ leaves, loading, emptyText, canApprove, onReview, reviewerRoleId, isSuperAdmin, onWithdraw, withdrawing, meId }: {
+function SimpleLeaveTable({ leaves, loading, emptyText, canApprove, onReview, reviewerRoleId, isSuperAdmin, onWithdraw, withdrawing, meId, onRevoke }: {
   leaves: LeaveRequest[]; loading?: boolean; emptyText: string; canApprove?: boolean; meId?: string;
+  onRevoke?: (l: LeaveRequest) => void;
   onReview?: (l: LeaveRequest, a: "approved" | "rejected") => void;
   reviewerRoleId?: string; isSuperAdmin?: boolean;
   onWithdraw?: (l: LeaveRequest) => void; withdrawing?: boolean;
 }) {
-  const showActions = canApprove || !!onWithdraw;
+  const showActions = canApprove || !!onWithdraw || !!onRevoke;
   return (
     <Card className="overflow-hidden">
       <div className="overflow-x-auto">
@@ -70,11 +141,12 @@ function SimpleLeaveTable({ leaves, loading, emptyText, canApprove, onReview, re
                 <tr key={l._id} className="hover:bg-muted/30">
                   <td className="px-5 py-3.5"><div className="flex items-center gap-3"><div className="flex h-9 w-9 items-center justify-center rounded-full bg-primary text-xs font-bold text-primary-foreground">{getInitials(name)}</div><span className="font-medium">{name}</span></div></td>
                   <td className="px-5 py-3.5">{leaveTypeLabel(l.type)}<WorkedDays leave={l} /><CertificateStatus leave={l} meId={meId} /></td>
-                  <td className="px-5 py-3.5 text-xs text-muted-foreground">{fmtDate(l.startDate, l.timeZone)} → {fmtDate(l.endDate, l.timeZone)}</td>
+                  <td className="px-5 py-3.5 text-xs text-muted-foreground">{fmtDate(l.startDate, l.timeZone)} → {fmtDate(l.endDate, l.timeZone)}<RaisedAt leave={l} /></td>
                   <td className="px-5 py-3.5 font-medium">{l.days}</td>
                   <td className="px-5 py-3.5">
                     <span className={cn("inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium capitalize", statusStyles[l.status])}>{l.status}</span>
                     {workflowStepLabel(l) && <span className="ml-1.5 text-[11px] text-muted-foreground">{workflowStepLabel(l)}</span>}
+                    <DecidedBy leave={l} />
                   </td>
                   {showActions && (
                     <td className="px-5 py-3.5">
@@ -83,6 +155,9 @@ function SimpleLeaveTable({ leaves, loading, emptyText, canApprove, onReview, re
                           <Button size="sm" variant="outline" className="h-7 gap-1 text-emerald-600" disabled={awaitingCertificate(l)} title={awaitingCertificate(l) ? "Waiting for the medical certificate" : undefined} onClick={() => onReview?.(l, "approved")}><Check className="h-3.5 w-3.5" />Approve</Button>
                           <Button size="sm" variant="outline" className="h-7 gap-1 text-red-600" onClick={() => onReview?.(l, "rejected")}><X className="h-3.5 w-3.5" />Reject</Button>
                         </>}
+                        {onRevoke && l.status === "approved" && leaveOwnerId(l) !== meId && (
+                          <Button size="sm" variant="outline" className="h-7 gap-1 text-red-600" onClick={() => onRevoke(l)}><Undo2 className="h-3.5 w-3.5" />Revoke</Button>
+                        )}
                         {onWithdraw && l.status === "pending" && (
                           <Button size="sm" variant="outline" className="h-7 gap-1 text-muted-foreground hover:text-destructive" disabled={withdrawing} onClick={() => onWithdraw(l)}>
                             <X className="h-3.5 w-3.5" />Withdraw
@@ -141,6 +216,7 @@ export default function LeavePage() {
   const [selected, setSelected] = useState<LeaveRequest | null>(null);
   const [review, setReview] = useState<{ leave: LeaveRequest; action: "approved" | "rejected" } | null>(null);
   const [withdrawTarget, setWithdrawTarget] = useState<LeaveRequest | null>(null);
+  const [revokeTarget, setRevokeTarget] = useState<LeaveRequest | null>(null);
 
   const tabs = [
     canApprove && { key: "requests", label: "Requests", icon: ListChecks },
@@ -159,7 +235,7 @@ export default function LeavePage() {
       render: (l) => { const name = l.user && typeof l.user === "object" ? l.user.name : "—"; return <div className="flex items-center gap-3"><div className="flex h-9 w-9 items-center justify-center rounded-full bg-primary text-xs font-bold text-primary-foreground">{getInitials(name)}</div><span className="font-medium">{name}</span></div>; },
     },
     { id: "type", label: "Type", sortKey: "type", render: (l) => <>{leaveTypeLabel(l.type)}{l.halfDay && <span className="ml-1 text-xs text-muted-foreground">(½)</span>}<WorkedDays leave={l} /><CertificateStatus leave={l} meId={user?._id} /></> },
-    { id: "dates", label: "Dates", sortKey: "startDate", render: (l) => <span className="text-xs text-muted-foreground">{fmtDate(l.startDate, l.timeZone)} → {fmtDate(l.endDate, l.timeZone)}</span> },
+    { id: "dates", label: "Dates", sortKey: "startDate", render: (l) => <span className="text-xs text-muted-foreground">{fmtDate(l.startDate, l.timeZone)} → {fmtDate(l.endDate, l.timeZone)}<RaisedAt leave={l} /></span> },
     { id: "days", label: "Days", sortKey: "days", render: (l) => <span className="font-medium">{l.days}</span> },
     {
       id: "status", label: "Status", sortKey: "status",
@@ -167,6 +243,7 @@ export default function LeavePage() {
         <>
           <span className={cn("inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium capitalize", statusStyles[l.status])}>{l.status}</span>
           {workflowStepLabel(l) && <span className="ml-1.5 text-[11px] text-muted-foreground">{workflowStepLabel(l)}</span>}
+          <DecidedBy leave={l} />
         </>
       ),
     },
@@ -179,6 +256,9 @@ export default function LeavePage() {
             <Button size="sm" variant="outline" className="h-7 gap-1 text-emerald-600" disabled={awaitingCertificate(l)} title={awaitingCertificate(l) ? "Waiting for the medical certificate" : undefined} onClick={() => setReview({ leave: l, action: "approved" })}><Check className="h-3.5 w-3.5" />Approve</Button>
             <Button size="sm" variant="outline" className="h-7 gap-1 text-red-600" onClick={() => setReview({ leave: l, action: "rejected" })}><X className="h-3.5 w-3.5" />Reject</Button>
           </>}
+          {canApprove && l.status === "approved" && leaveOwnerId(l) !== user?._id && (
+            <Button size="sm" variant="outline" className="h-7 gap-1 text-red-600" onClick={() => setRevokeTarget(l)}><Undo2 className="h-3.5 w-3.5" />Revoke</Button>
+          )}
           {(canEdit || canDelete) && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild><Button variant="ghost" size="icon" className="h-8 w-8"><Pencil className="h-3.5 w-3.5" /></Button></DropdownMenuTrigger>
@@ -239,6 +319,7 @@ export default function LeavePage() {
             Type: leaveTypeLabel(l.type), "Worked day(s)": workedDaysLabel(l), Start: fmtDate(l.startDate, l.timeZone), End: fmtDate(l.endDate, l.timeZone),
             Days: l.days, HalfDay: l.halfDay ? "Yes" : "No", Status: l.status,
             ReviewedBy: typeof l.reviewedBy === "object" && l.reviewedBy ? l.reviewedBy.name : "",
+            Requested: fmtWhen(l.createdAt), Decided: fmtWhen(l.reviewedAt),
           })}
         />
       )}
@@ -254,7 +335,7 @@ export default function LeavePage() {
             <Button onClick={() => setApplyDialog(true)}><Plus className="h-4 w-4" />Apply</Button>
           </Card>
           {canApprove && <div className="flex flex-wrap items-center gap-2"><Label className="text-xs text-muted-foreground">Employees</Label><EmployeeMultiSelect value={employeeIds} onChange={setEmployeeIds} placeholder="All employees" className="h-9 w-[220px]" /></div>}
-          <div><h4 className="mb-2 text-sm font-semibold text-muted-foreground">{canApprove ? "Leave Requests" : "My Requests"}</h4><SimpleLeaveTable meId={user?._id} leaves={canApprove ? reqData?.data ?? [] : mine} loading={canApprove ? reqLoading || isFetching : mineLoading} emptyText={canApprove ? "No leave requests match the selected employees." : "You haven't applied for any leave yet."} onWithdraw={!canApprove ? setWithdrawTarget : undefined} withdrawing={withdrawing} /></div>
+          <div><h4 className="mb-2 text-sm font-semibold text-muted-foreground">{canApprove ? "Leave Requests" : "My Requests"}</h4><SimpleLeaveTable meId={user?._id} leaves={canApprove ? reqData?.data ?? [] : mine} loading={canApprove ? reqLoading || isFetching : mineLoading} emptyText={canApprove ? "No leave requests match the selected employees." : "You haven't applied for any leave yet."} onWithdraw={!canApprove ? setWithdrawTarget : undefined} withdrawing={withdrawing} onRevoke={canApprove ? setRevokeTarget : undefined} /></div>
         </div>
       )}
 
@@ -315,6 +396,7 @@ export default function LeavePage() {
       )}
 
       <LeaveDialog open={leaveDialog} onOpenChange={setLeaveDialog} leave={selected} />
+      <RevokeDialog leave={revokeTarget} onOpenChange={(o) => !o && setRevokeTarget(null)} />
       <LeaveDialog open={applyDialog} onOpenChange={setApplyDialog} lockToUserId={canApprove ? undefined : user?._id} />
       <HolidayDialog
         open={holidayDialog}
