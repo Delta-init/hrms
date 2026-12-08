@@ -12,6 +12,7 @@ import { departmentsHeadedBy } from "./departmentHeadService.js";
 import { sendMail } from "../utils/mailer.js";
 import { notify } from "./notificationService.js";
 import { watchersFor } from "./watchers.js";
+import { hasPermission } from "../middleware/permissions.js";
 import { sendWhatsAppToUsers } from "./whatsappService.js";
 import { env } from "../config/env.js";
 
@@ -176,25 +177,39 @@ export class ProcurementService {
     return office.filter((id) => !approvers.has(id));
   }
 
+  /** Holds procurement.approve (HR approvers, Super Admin): their own request needs no second HR member. */
+  private async raisedByApprover(userId: unknown): Promise<boolean> {
+    if (!userId) return false;
+    const u = await User.findById(userId).populate("role").lean<{ role?: unknown } | null>();
+    return hasPermission(u?.role as never, "procurement", "approve");
+  }
+
   async create(input: CreateProcurementInput, requestedBy: string) {
     const kind = input.kind ?? "existing";
     // A request waits for HR, then finance. A record of something already bought
     // needs neither (2026-10-23, reversing the same day's "another member
     // approves"): it stands as entered — ordered or received — straight away.
-    const status = kind === "new" ? "requested" : input.status === "received" ? "received" : "ordered";
+    // One raised by an HR approver goes straight to finance (the user, 2026-12-08:
+    // "directly it will go to finance") — HR's step is theirs already.
+    const direct = kind === "new" && (await this.raisedByApprover(requestedBy));
+    const status = kind === "new" ? (direct ? "hr_approved" : "requested") : input.status === "received" ? "received" : "ordered";
 
     const record = await Procurement.create({
       ...input,
       kind,
       status,
+      ...(direct ? { hrReviewedBy: requestedBy, hrReviewedAt: new Date(), hrNote: "Raised by HR — sent straight to finance" } : {}),
       boughtStatus: null,
       department: input.department || null,
       organization: getOrgId(),
       requestedBy,
     });
 
+    if (direct) {
+      await this.tellApprovers(record as never, "was raised by HR and sent to finance", null, requestedBy);
+    }
     // Only a request waits for anyone, so only a request tells the approvers.
-    if (kind === "new") {
+    if (kind === "new" && !direct) {
       // The approvers (and the requester's department head) as before, plus
       // office keeping's people — in-app, and push through notify().
       const [approvers, facilities] = await Promise.all([
@@ -411,13 +426,17 @@ export class ProcurementService {
 
     const patch: Record<string, unknown> = { ...input };
     if (input.department !== undefined) patch.department = input.department || null;
+    // Raised by an HR approver: back to finance, not to HR (same as create).
+    const direct = record.kind === "new" && (await this.raisedByApprover(record.requestedBy));
 
     await Procurement.updateOne({ _id: record._id }, {
       $set: {
         ...patch,
-        status: "requested",
+        status: direct ? "hr_approved" : "requested",
         rejectedBy: null,
-        hrReviewedBy: null, hrReviewedAt: null, hrNote: "",
+        ...(direct
+          ? { hrReviewedBy: record.requestedBy, hrReviewedAt: new Date(), hrNote: "Raised by HR — sent straight to finance" }
+          : { hrReviewedBy: null, hrReviewedAt: null, hrNote: "" }),
         financeReviewedAt: null, financeNote: "",
       },
       $inc: { resubmitCount: 1 },
