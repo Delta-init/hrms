@@ -250,7 +250,7 @@ function ExitDetails({ resignation: r }: { resignation: Resignation }) {
         </div>
         <div className="space-y-1.5">
           <Label htmlFor="finalSettlement">Final settlement</Label>
-          <Input id="finalSettlement" type="number" min="0" step="0.01" placeholder="Amount" value={finalSettlement} onChange={(e) => setFinalSettlement(e.target.value)} disabled={!!r.settlement?.settled} />
+          <Input id="finalSettlement" type="number" step="0.01" placeholder="Amount (minus = they owe)" value={finalSettlement} onChange={(e) => setFinalSettlement(e.target.value)} disabled={!!r.settlement?.settled} />
         </div>
       </div>
 
