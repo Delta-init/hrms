@@ -86,6 +86,10 @@ export const HRMS_MODULES = [
   "reports",
   "performance",
   "organizations",
+  // Switching organisation (2026-12-09: Merleen hires for both). view: the org switcher, working in any active
+  // organisation with this role's own permissions — none of the Super Admin's. New, so no role carries it until
+  // it is ticked on Roles & Permissions.
+  "orgSwitch",
   "users",
   "roles",
   "settings",

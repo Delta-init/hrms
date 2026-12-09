@@ -9,8 +9,11 @@ import { cn } from "@/lib/utils";
 import type { OrganizationSimple } from "@/types";
 
 export function OrgSwitcher() {
-  const { user } = useAuth();
-  const isSuperAdmin = !!(user?.role?.isSystemRole && user.role.roleName === "Super Admin");
+  const { user, hasPermission } = useAuth();
+  const superAdmin = !!(user?.role?.isSystemRole && user.role.roleName === "Super Admin");
+  // A role that may switch organisation gets the same switcher (2026-12-09), starting in their own org.
+  const isSuperAdmin = superAdmin || hasPermission("orgSwitch", "view");
+  const homeOrg = user?.organization && typeof user.organization === "object" ? user.organization._id : (user?.organization as string | undefined) ?? null;
   const { data: orgs = [], isLoading, isError } = useAllOrganizations(isSuperAdmin);
 
   // Restore this user's last organization, falling back to the first one. A
@@ -18,12 +21,14 @@ export function OrgSwitcher() {
   useEffect(() => {
     if (!isSuperAdmin || orgs.length === 0) return;
     const mine = getActiveOrgFor(user?._id);
-    const target = mine && orgs.some((o) => o._id === mine) ? mine : orgs[0]._id;
+    const fallback = !superAdmin && homeOrg && orgs.some((o) => o._id === homeOrg) ? homeOrg : orgs[0]._id;
+    const target = mine && orgs.some((o) => o._id === mine) ? mine : fallback;
     const changed = getActiveOrg() !== target;
     // Always re-stamp: an entry written before this was owned has no user on
     // it, and claiming it here is what makes the next sign-in restore it.
     setActiveOrg(target, user?._id);
     if (changed) window.location.reload();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isSuperAdmin, orgs, user?._id]);
 
   const switchTo = (o: OrganizationSimple) => {
