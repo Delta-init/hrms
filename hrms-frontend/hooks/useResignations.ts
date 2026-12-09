@@ -28,6 +28,16 @@ export const useCreateResignation = () => {
   });
 };
 
+/** Edit the details of a pending or accepted resignation (2026-12-09). */
+export const useUpdateResignation = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ id, data }: { id: string; data: Record<string, unknown> }) => (await api.put<ApiResponse<Resignation>>(`/resignations/${id}`, data)).data.data!,
+    onSuccess: () => { qc.invalidateQueries({ queryKey: KEY }); qc.invalidateQueries({ queryKey: ["employees"] }); toast.success("Resignation updated"); },
+    onError: (e) => toast.error(errMsg(e, "Failed to update resignation")),
+  });
+};
+
 export const useReviewResignation = () => {
   const qc = useQueryClient();
   return useMutation({

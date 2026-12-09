@@ -146,6 +146,17 @@ const resignationSchema = new Schema<IResignation>(
     reviewedBy: { type: Schema.Types.ObjectId, ref: "User", default: null },
     reviewedAt: { type: Date, default: null },
     reviewNote: { type: String, trim: true, maxlength: 500 },
+    /** Each edit after it was recorded (2026-12-09): who, when, what changed and why. */
+    edits: {
+      type: [new Schema({
+        at: { type: Date, required: true },
+        by: { type: Schema.Types.ObjectId, ref: "User", default: null },
+        byName: { type: String, default: "" },
+        changes: { type: String, default: "" },
+        note: { type: String, default: "" },
+      }, { _id: false })],
+      default: [],
+    },
   },
   { timestamps: true, versionKey: false }
 );

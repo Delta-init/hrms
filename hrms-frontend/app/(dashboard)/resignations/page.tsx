@@ -1,6 +1,6 @@
 "use client";
 import { useState } from "react";
-import { LogOut, Plus, MoreHorizontal, Check, X, UserMinus, Undo2, Trash2, Clock, ListChecks, CheckCircle2 } from "lucide-react";
+import { LogOut, Plus, MoreHorizontal, Check, X, UserMinus, Undo2, Trash2, Clock, ListChecks, CheckCircle2, Pencil } from "lucide-react";
 import { useResignations, useReviewResignation, useWithdrawResignation, useRelieveResignation, useDeleteResignation } from "@/hooks/useResignations";
 import { useAuth } from "@/hooks/useAuth";
 import { useTableQuery } from "@/hooks/useTableQuery";
@@ -59,6 +59,7 @@ export default function ResignationsPage() {
   const [reviewTarget, setReviewTarget] = useState<{ r: Resignation; action: "approved" | "rejected" } | null>(null);
   const [relieveTarget, setRelieveTarget] = useState<Resignation | null>(null);
   const [withdrawTarget, setWithdrawTarget] = useState<Resignation | null>(null);
+  const [editTarget, setEditTarget] = useState<Resignation | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Resignation | null>(null);
 
   if (!canView) {
@@ -108,6 +109,7 @@ export default function ResignationsPage() {
         <DropdownMenu>
           <DropdownMenuTrigger asChild><Button variant="ghost" size="icon" className="h-8 w-8"><MoreHorizontal className="h-4 w-4" /></Button></DropdownMenuTrigger>
           <DropdownMenuContent align="end">
+            {(r.status === "pending" || r.status === "accepted") && !r.settlement?.settled && canEdit && <DropdownMenuItem onClick={() => setEditTarget(r)} className="cursor-pointer"><Pencil className="mr-2 h-4 w-4" />Edit</DropdownMenuItem>}
             {r.status === "pending" && canApprove && <DropdownMenuItem onClick={() => setReviewTarget({ r, action: "approved" })} className="cursor-pointer text-emerald-600 focus:text-emerald-600"><Check className="mr-2 h-4 w-4" />Accept</DropdownMenuItem>}
             {r.status === "pending" && canApprove && <DropdownMenuItem onClick={() => setReviewTarget({ r, action: "rejected" })} className="cursor-pointer text-red-600 focus:text-red-600"><X className="mr-2 h-4 w-4" />Reject</DropdownMenuItem>}
             {r.status === "accepted" && canApprove && <DropdownMenuItem onClick={() => setRelieveTarget(r)} className="cursor-pointer"><UserMinus className="mr-2 h-4 w-4" />Relieve now</DropdownMenuItem>}
@@ -152,6 +154,7 @@ export default function ResignationsPage() {
       />
 
       <ResignationDialog open={dialogOpen} onOpenChange={setDialogOpen} />
+      <ResignationDialog open={!!editTarget} onOpenChange={(o) => !o && setEditTarget(null)} editing={editTarget} />
       <ReviewDialog
         open={!!reviewTarget} onOpenChange={(o) => !o && setReviewTarget(null)}
         action={reviewTarget?.action ?? "approved"}

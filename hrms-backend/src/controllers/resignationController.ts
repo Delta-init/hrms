@@ -41,7 +41,7 @@ export const updateResignation = async (req: AuthenticatedRequest, res: Response
   try {
     const parsed = updateResignationSchema.safeParse(req.body);
     if (!parsed.success) { sendError(res, "Validation failed", 400, parsed.error.flatten().fieldErrors); return; }
-    sendSuccess(res, "Resignation updated", await service.update(req.params.id, parsed.data));
+    sendSuccess(res, "Resignation updated", await service.update(req.params.id, parsed.data, req.user!.userId));
   } catch (error) { next(error); }
 };
 

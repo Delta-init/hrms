@@ -22,8 +22,11 @@ export const listTasks: Handler = async (req, res, next) => {
   try {
     const parsed = listTaskSchema.safeParse(req.query);
     if (!parsed.success) { bad(res, parsed.error); return; }
-    // Your own tasks need nothing; everyone else's needs tasks:view.
-    if (parsed.data.scope !== "mine" && !can(req, "view")) { sendError(res, "You don't have access to everyone's tasks", 403); return; }
+    // Your own tasks, and the ones you gave out, need nothing; the approval queue needs tasks:approve;
+    // everything else needs tasks:view (2026-12-09: an approver couldn't open the tasks they gave someone).
+    const scope = parsed.data.scope;
+    const allowed = scope === "mine" || scope === "assigned_by_me" || (scope === "waiting" && can(req, "approve")) || can(req, "view");
+    if (!allowed) { sendError(res, "You don't have access to everyone's tasks", 403); return; }
     const out = await service.list(parsed.data, req.user!.userId);
     sendSuccess(res, "Tasks", out.records, 200, buildPagination(out.total, out.page, out.limit));
   } catch (e) { next(e); }
@@ -38,7 +41,7 @@ export const myTaskSummary: Handler = async (req, res, next) => {
 };
 
 export const getTask: Handler = async (req, res, next) => {
-  try { sendSuccess(res, "Task", await service.get(req.params.id, { userId: req.user!.userId, canView: can(req, "view") })); }
+  try { sendSuccess(res, "Task", await service.get(req.params.id, { userId: req.user!.userId, canView: can(req, "view"), canApprove: can(req, "approve") })); }
   catch (e) { next(e); }
 };
 
