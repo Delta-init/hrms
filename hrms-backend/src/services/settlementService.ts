@@ -9,6 +9,57 @@ import { effectiveSalaryFor } from "./salaryIncrementService.js";
 import type { SettlementInput } from "../validations/resignationValidation.js";
 import type { IFinalSettlement, ISettlementLine } from "../types/index.js";
 import { scoped } from "../utils/orgContext.js";
+import { Payslip } from "../models/Payslip.js";
+import { leaveOptionsFor } from "./leaveService.js";
+import { OneTimeAdjustmentService } from "./oneTimeAdjustmentService.js";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/**
+ * What HRMS fills in by itself (2026-12-09: "auto calculation is not happening, I have to verify"):
+ *   - leave encashment: the annual leave left on the last working day, as the person's leave card counts it;
+ *   - notice shortfall: the contract notice minus the notice actually given — resignations only, never when waived;
+ *   - the last month's salary: days worked up to the last working day, unless that month already has a payslip.
+ *     A paid final settlement keeps the person off that month's payroll, so otherwise those days go unpaid.
+ * HR can change every number.
+ */
+async function suggestions(
+  resig: { resignationType?: string; noticeRequired?: boolean; resignationDate?: Date; lastWorkingDay?: Date },
+  emp: { _id: unknown; user?: unknown; noticePeriodDays?: number },
+  lastDay: Date,
+  month: string,
+) {
+  let leaveEncashmentDays = 0;
+  if (emp.user) {
+    try {
+      const { options } = await leaveOptionsFor(String(emp.user), month);
+      leaveEncashmentDays = Math.max(0, options.find((o) => o.type === "annual")?.remaining ?? 0);
+    } catch { /* no login or no policy: nothing to encash */ }
+  }
+
+  let noticeShortfallDays = 0;
+  if ((resig.resignationType ?? "resignation") === "resignation" && resig.noticeRequired !== false && resig.resignationDate) {
+    const given = Math.max(0, Math.round((lastDay.getTime() - new Date(resig.resignationDate).getTime()) / DAY_MS));
+    noticeShortfallDays = Math.max(0, (emp.noticePeriodDays ?? 0) - given);
+  }
+
+  const finalMonthPaidByPayslip = !!(await Payslip.exists(scoped({ employee: emp._id, month })));
+  const finalMonthDays = finalMonthPaidByPayslip ? 0 : Math.min(30, lastDay.getUTCDate());
+  return { leaveEncashmentDays, noticeShortfallDays, finalMonthDays, finalMonthPaidByPayslip };
+}
+
+/** Where the payment sent to accounts stands, read live from the one-time payment. */
+async function accountsStatus(paymentId: unknown, sentAt: Date | null | undefined) {
+  if (!paymentId) return null;
+  const p = await OneTimeAdjustment.findOne(scoped({ _id: paymentId }))
+    .select("financeStatus paidOn paymentRef financeNote").lean<{ financeStatus?: string; paidOn?: Date; paymentRef?: string; financeNote?: string } | null>();
+  if (!p) return null;
+  return {
+    status: (p.financeStatus ?? "with_finance") as "with_finance" | "paid" | "rejected",
+    sentAt: sentAt ?? null, paidOn: p.paidOn ?? null, paymentRef: p.paymentRef ?? "", financeNote: p.financeNote ?? "",
+  };
+}
 
 const round = (n: number) => Math.round(n * 100) / 100;
 const MS_PER_YEAR = 365.25 * 24 * 60 * 60 * 1000;
@@ -60,10 +111,10 @@ export async function computeFinalSettlement(
 ): Promise<IFinalSettlement> {
   const resig = await Resignation.findOne(scoped({ _id: resignationId }))
     .populate<{ employee: { _id: unknown; salary?: number; currency?: string; joiningDate?: Date } }>(
-      "employee", "name employeeCode salary currency joiningDate designation"
+      "employee", "name employeeCode salary currency joiningDate designation user noticePeriodDays"
     );
   if (!resig) throw Object.assign(new Error("Resignation not found"), { statusCode: 404 });
-  const emp = resig.employee as unknown as { _id: unknown; salary?: number; currency?: string; joiningDate?: Date };
+  const emp = resig.employee as unknown as { _id: unknown; salary?: number; currency?: string; joiningDate?: Date; user?: unknown; noticePeriodDays?: number };
   if (!emp?._id) throw Object.assign(new Error("Employee not found for this resignation"), { statusCode: 404 });
   const employeeId = String(emp._id);
 
@@ -81,8 +132,12 @@ export async function computeFinalSettlement(
   const tenureYears = emp.joiningDate ? Math.max(0, (lastDay.getTime() - new Date(emp.joiningDate).getTime()) / MS_PER_YEAR) : 0;
 
   const gratuity = input.gratuityOverride != null ? round(input.gratuityOverride) : computeGratuity(tenureYears, dayRate, basic);
-  const leaveEncashmentDays = input.leaveEncashmentDays ?? 0;
-  const noticeShortfallDays = input.noticeShortfallDays ?? 0;
+  const suggested = await suggestions(resig, emp, lastDay, month);
+  const leaveEncashmentDays = input.leaveEncashmentDays ?? suggested.leaveEncashmentDays;
+  const noticeShortfallDays = input.noticeShortfallDays ?? suggested.noticeShortfallDays;
+  const finalMonthDays = input.finalMonthDays ?? suggested.finalMonthDays;
+  // The last month's salary at the payslip's own day rate: gross ÷ 30.
+  const finalMonthSalary = round((breakup.gross || fallbackSalary) / 30 * finalMonthDays);
   const leaveEncashment = round(leaveEncashmentDays * dayRate);
   const noticeShortfall = round(noticeShortfallDays * dayRate);
 
@@ -98,6 +153,10 @@ export async function computeFinalSettlement(
   const loanOutstanding = round(loans.reduce((a, l) => a + Math.max(0, (l.amount ?? 0) - (l.amountRepaid ?? 0)), 0));
 
   const earnings: ISettlementLine[] = [];
+  if (finalMonthSalary > 0) {
+    const days = Number(finalMonthDays.toFixed(2));
+    earnings.push({ label: `Salary ${MONTHS[lastDay.getUTCMonth()]} ${lastDay.getUTCFullYear()} (${days} day${days === 1 ? "" : "s"})`, amount: finalMonthSalary });
+  }
   if (gratuity > 0) earnings.push({ label: `Gratuity (${tenureYears.toFixed(2)} yrs)`, amount: gratuity });
   if (leaveEncashment > 0) earnings.push({ label: `Leave encashment (${leaveEncashmentDays}d)`, amount: leaveEncashment });
   for (const r of reimbursements) earnings.push({ label: `Reimbursement: ${r.title}`, amount: round(r.amount) });
@@ -123,6 +182,15 @@ export async function computeFinalSettlement(
     settled: resig.settlement?.settled ?? false,
     settledAt: resig.settlement?.settledAt ?? null,
     notes: input.notes ?? resig.settlement?.notes ?? undefined,
+    gratuityOverride: input.gratuityOverride ?? null,
+    finalMonthDays,
+    extraEarnings: (input.extraEarnings ?? []).map((e) => ({ label: e.label, amount: round(e.amount) })),
+    extraDeductions: (input.extraDeductions ?? []).map((d) => ({ label: d.label, amount: round(d.amount) })),
+    accountsPayment: resig.settlement?.accountsPayment ?? null,
+    sentToAccountsAt: resig.settlement?.sentToAccountsAt ?? null,
+    sentToAccountsBy: resig.settlement?.sentToAccountsBy ?? null,
+    suggested,
+    accounts: await accountsStatus(resig.settlement?.accountsPayment, resig.settlement?.sentToAccountsAt),
   };
 
   return settlement;
@@ -131,6 +199,11 @@ export async function computeFinalSettlement(
 export class SettlementService {
   /** Non-persisting preview from current data + inputs. */
   async preview(resignationId: string, input: SettlementInput) {
+    // A finalised settlement is what was agreed: shown as stored, with where accounts stand.
+    const resig = await Resignation.findOne(scoped({ _id: resignationId })).select("settlement").lean<{ settlement?: IFinalSettlement | null } | null>();
+    if (resig?.settlement?.settled) {
+      return { ...resig.settlement, accounts: await accountsStatus(resig.settlement.accountsPayment, resig.settlement.sentToAccountsAt) };
+    }
     return computeFinalSettlement(resignationId, input);
   }
 
@@ -141,9 +214,48 @@ export class SettlementService {
     if (!resig) throw Object.assign(new Error("Resignation not found"), { statusCode: 404 });
     if (resig.settlement?.settled)
       throw Object.assign(new Error("This settlement has already been finalised"), { statusCode: 400 });
-    resig.settlement = settlement as never;
+    const { suggested, accounts, ...stored } = settlement;
+    resig.settlement = stored as never;
     await resig.save();
-    return resig.settlement;
+    return { ...resig.toObject().settlement, suggested, accounts };
+  }
+
+  /**
+   * Send a finalised settlement to accounts (2026-12-09: "forward it directly to the account team, visible to them").
+   * It goes as a one-time payment finance pays — finance's One-time payments page, Pay or Reject — ticked
+   * "Final settlement", which also keeps the person off payroll from that month. Once finance rejects it, it can
+   * be sent again.
+   */
+  async sendToAccounts(resignationId: string, actorId: string) {
+    const resig = await Resignation.findOne(scoped({ _id: resignationId }));
+    if (!resig) throw Object.assign(new Error("Resignation not found"), { statusCode: 404 });
+    const s = resig.settlement;
+    if (!s?.settled) throw Object.assign(new Error("Finalise the settlement before sending it to accounts"), { statusCode: 400 });
+    if (!(s.netPayable > 0)) {
+      throw Object.assign(new Error("Nothing is payable to them (they owe the company), so there is nothing for accounts to pay"), { statusCode: 400 });
+    }
+    const now = await accountsStatus(s.accountsPayment, s.sentToAccountsAt);
+    if (now && now.status !== "rejected") {
+      throw Object.assign(new Error(now.status === "paid" ? "Accounts have already paid this settlement" : "This settlement is already with accounts"), { statusCode: 409 });
+    }
+    const lastDay = resig.lastWorkingDay ?? new Date();
+    const month = `${lastDay.getUTCFullYear()}-${String(lastDay.getUTCMonth() + 1).padStart(2, "0")}`;
+    const money = (n: number) => n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const lines = [...s.earnings.map((l) => `+${l.label} ${money(l.amount)}`), ...s.deductions.map((l) => `−${l.label} ${money(l.amount)}`)];
+    let notes = `Full & final settlement, last day ${lastDay.toISOString().slice(0, 10)}. ${lines.join("; ")}`;
+    if (notes.length > 300) notes = `${notes.slice(0, 297)}…`;
+
+    const payment = await new OneTimeAdjustmentService().create({
+      employee: String(resig.employee), kind: "payment", label: "Final settlement", amount: s.netPayable, month,
+      notes, payVia: "finance", finalSettlement: true,
+    }, actorId) as unknown as { _id: unknown } | null;
+
+    s.accountsPayment = payment?._id ?? null;
+    s.sentToAccountsAt = new Date();
+    s.sentToAccountsBy = actorId;
+    resig.markModified("settlement");
+    await resig.save();
+    return { ...resig.toObject().settlement, accounts: await accountsStatus(s.accountsPayment, s.sentToAccountsAt) };
   }
 
   /**

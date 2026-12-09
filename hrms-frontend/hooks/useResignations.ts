@@ -102,6 +102,17 @@ export const useSaveSettlement = () => {
   });
 };
 
+/** Send a finalised settlement to accounts — finance's One-time payments (2026-12-09). */
+export const useSendSettlementToAccounts = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (id: string) =>
+      (await api.post<ApiResponse<FinalSettlement>>(`/resignations/${id}/settlement/send-to-accounts`, {})).data.data!,
+    onSuccess: () => { qc.invalidateQueries({ queryKey: KEY }); toast.success("Sent to accounts"); },
+    onError: (e) => toast.error(errMsg(e, "Failed to send to accounts")),
+  });
+};
+
 export const useFinaliseSettlement = () => {
   const qc = useQueryClient();
   return useMutation({

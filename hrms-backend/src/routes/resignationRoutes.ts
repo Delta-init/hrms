@@ -2,7 +2,7 @@ import { Router } from "express";
 import {
   createResignation, getResignations, getResignationById, updateResignation,
   reviewResignation, withdrawResignation, relieveResignation, deleteResignation, runRelieveDue,
-  setExitDetails, previewSettlement, saveSettlement, finaliseSettlement,
+  setExitDetails, previewSettlement, saveSettlement, finaliseSettlement, sendSettlementToAccounts,
   startClearance, setClearance, updateClearanceItem, saveExitInterview,
   getCrmHandover, previewCrmHandover, doCrmHandover, markCrmOutside, clearCrmOutside,
 } from "../controllers/resignationController.js";
@@ -26,6 +26,7 @@ router.patch("/:id/exit", checkPermission("resignations", "edit"), setExitDetail
 router.post("/:id/settlement/preview", checkPermission("resignations", "view"), previewSettlement);
 router.put("/:id/settlement", checkPermission("resignations", "edit"), saveSettlement);
 router.post("/:id/settlement/settle", checkPermission("resignations", "approve"), finaliseSettlement);
+router.post("/:id/settlement/send-to-accounts", checkPermission("resignations", "approve"), sendSettlementToAccounts);
 // Their CRM work before finalising (2026-11-19): leads handed over and login off in each CRM.
 router.get("/:id/crm-handover", checkPermission("resignations", "view"), getCrmHandover);
 router.post("/:id/crm-handover/:crm/preview", checkPermission("resignations", "approve"), previewCrmHandover);
