@@ -139,7 +139,8 @@ const resignationSchema = new Schema<IResignation>(
     },
     // ── Exit details ──
     leavingDate: { type: Date, default: null },
-    finalSettlement: { type: Number, min: 0, default: null },
+    /** The net settled. Below zero when the person owes the company (2026-12-09: finalising such a one crashed). */
+    finalSettlement: { type: Number, default: null },
     left: { type: Boolean, default: false },
     noticePeriodServed: { type: Boolean, default: false },
     // ── Leave settlement ──

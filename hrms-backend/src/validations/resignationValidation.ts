@@ -38,7 +38,8 @@ export const updateResignationSchema = z.object({
 
 export const exitDetailsSchema = z.object({
   leavingDate: z.coerce.date().optional().nullable(),
-  finalSettlement: z.coerce.number().min(0).optional().nullable(),
+  /** Below zero = they owe the company, as a finalised settlement can be. */
+  finalSettlement: z.coerce.number().optional().nullable(),
   left: z.boolean().optional(),
   noticePeriodServed: z.boolean().optional(),
   // Leave settlement
