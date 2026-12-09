@@ -1,5 +1,5 @@
 "use client";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useForm, Controller } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Loader2 } from "lucide-react";
@@ -16,8 +16,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { EmployeeSelect } from "@/components/pickers";
 import { useEmployee } from "@/hooks/useEmployees";
 import { resignationFormSchema, type ResignationFormValues } from "@/lib/validations/resignationSchema";
-import { useCreateResignation } from "@/hooks/useResignations";
-import { RESIGNATION_TYPE_LABELS, type ResignationType } from "@/types";
+import { useCreateResignation, useUpdateResignation } from "@/hooks/useResignations";
+import { RESIGNATION_TYPE_LABELS, type Resignation, type ResignationType } from "@/types";
 
 interface LockedEmployee {
   _id: string;
@@ -31,6 +31,8 @@ interface Props {
   onOpenChange: (open: boolean) => void;
   /** When provided, the employee is preselected and locked (used from the profile tab). */
   employee?: LockedEmployee | null;
+  /** Editing this resignation instead of recording a new one (2026-12-09). */
+  editing?: Resignation | null;
 }
 
 const todayStr = () => new Date().toISOString().slice(0, 10);
@@ -41,10 +43,32 @@ const addDays = (dateStr: string, days: number) => {
   return d.toISOString().slice(0, 10);
 };
 
-export function ResignationDialog({ open, onOpenChange, employee: locked }: Props) {
-  const { mutate: create, isPending } = useCreateResignation();
+export function ResignationDialog({ open, onOpenChange, employee: lockedProp, editing = null }: Props) {
+  const { mutate: create, isPending: creating } = useCreateResignation();
+  const { mutate: update, isPending: updating } = useUpdateResignation();
+  const isPending = creating || updating;
+  const [editNote, setEditNote] = useState("");
+  const editEmp = editing && typeof editing.employee === "object" ? editing.employee : null;
+  const locked: LockedEmployee | null | undefined = editing
+    ? (editEmp ? { _id: editEmp._id, name: editEmp.name, employeeCode: editEmp.employeeCode, noticePeriodDays: editing.noticePeriodDays } : lockedProp)
+    : lockedProp;
+  const ymd = (d?: string | null) => (d ? new Date(d).toISOString().slice(0, 10) : "");
+  const original = editing ? {
+    resignationDate: ymd(editing.resignationDate), noticePeriodDays: editing.noticePeriodDays, noticeRequired: editing.noticeRequired,
+  } : null;
 
   const defaults = (): ResignationFormValues => {
+    if (editing) {
+      return {
+        employee: locked?._id ?? (typeof editing.employee === "string" ? editing.employee : ""),
+        resignationType: editing.resignationType,
+        resignationDate: ymd(editing.resignationDate),
+        noticeRequired: editing.noticeRequired,
+        noticePeriodDays: editing.noticePeriodDays,
+        lastWorkingDay: ymd(editing.lastWorkingDay),
+        reason: editing.reason ?? "",
+      };
+    }
     const notice = locked?.noticePeriodDays ?? 60;
     return {
       employee: locked?._id ?? "",
@@ -63,17 +87,20 @@ export function ResignationDialog({ open, onOpenChange, employee: locked }: Prop
   });
 
   useEffect(() => {
-    if (open) reset(defaults());
+    if (open) { reset(defaults()); setEditNote(""); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, locked?._id]);
+  }, [open, locked?._id, editing?._id]);
 
   const resignationDate = watch("resignationDate");
   const noticePeriodDays = watch("noticePeriodDays");
   const noticeRequired = watch("noticeRequired");
 
   // Recompute last working day when notice settings change.
+  // When editing, a stored last working day stays until one of these is actually changed.
   useEffect(() => {
+    if (original && resignationDate === original.resignationDate && Number(noticePeriodDays) === Number(original.noticePeriodDays) && noticeRequired === original.noticeRequired) return;
     setValue("lastWorkingDay", noticeRequired ? addDays(resignationDate, Number(noticePeriodDays)) : resignationDate);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resignationDate, noticePeriodDays, noticeRequired, setValue]);
 
   // Prefill the notice period from the chosen employee. Fetched by id rather
@@ -81,20 +108,28 @@ export function ResignationDialog({ open, onOpenChange, employee: locked }: Prop
   const selectedEmployeeId = watch("employee");
   const { data: selectedEmployee } = useEmployee(selectedEmployeeId || undefined);
   useEffect(() => {
+    if (editing) return;
     if (selectedEmployee?.noticePeriodDays != null) {
       setValue("noticePeriodDays", selectedEmployee.noticePeriodDays);
     }
   }, [selectedEmployee, setValue]);
 
   const onSubmit = (data: ResignationFormValues) => {
+    if (editing) {
+      const { employee: _e, ...fields } = data;
+      void _e;
+      update({ id: editing._id, data: { ...fields, reason: data.reason ?? "", editNote: editNote.trim() || undefined } }, { onSuccess: () => onOpenChange(false) });
+      return;
+    }
     create({ ...data, reason: data.reason || undefined }, { onSuccess: () => onOpenChange(false) });
   };
+  const needsNote = editing?.status === "accepted";
 
   return (
     <ResponsiveDialog open={open} onOpenChange={onOpenChange}>
       <ResponsiveDialogContent desktopClassName="max-w-lg max-h-[92vh] overflow-y-auto">
         <ResponsiveDialogHeader>
-          <ResponsiveDialogTitle>Record Resignation</ResponsiveDialogTitle>
+          <ResponsiveDialogTitle>{editing ? "Edit Resignation" : "Record Resignation"}</ResponsiveDialogTitle>
         </ResponsiveDialogHeader>
 
         <form onSubmit={handleSubmit(onSubmit)} className="space-y-4 px-4 sm:px-0">
@@ -167,9 +202,17 @@ export function ResignationDialog({ open, onOpenChange, employee: locked }: Prop
             <Textarea id="reason" rows={2} placeholder="Optional" {...register("reason")} />
           </div>
 
+          {editing && (
+            <div className="space-y-1.5">
+              <Label htmlFor="editNote">Why the change{needsNote ? " *" : ""}</Label>
+              <Textarea id="editNote" rows={2} placeholder={needsNote ? "Needed once the resignation is accepted" : "Optional"} value={editNote} onChange={(e) => setEditNote(e.target.value)} />
+              {needsNote && editing.status === "accepted" && <p className="text-[11px] text-muted-foreground">Changing the last working day also changes when they are relieved.</p>}
+            </div>
+          )}
+
           <ResponsiveDialogFooter>
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
-            <Button type="submit" disabled={isPending}>{isPending && <Loader2 className="h-4 w-4 animate-spin" />}Record</Button>
+            <Button type="submit" disabled={isPending || (needsNote && editNote.trim().length < 3)}>{isPending && <Loader2 className="h-4 w-4 animate-spin" />}{editing ? "Save changes" : "Record"}</Button>
           </ResponsiveDialogFooter>
         </form>
       </ResponsiveDialogContent>

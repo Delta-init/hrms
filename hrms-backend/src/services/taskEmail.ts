@@ -2,8 +2,8 @@ import { Types } from "mongoose";
 import { User } from "../models/User.js";
 import { Employee } from "../models/Employee.js";
 import { Organization } from "../models/Organization.js";
-import { TaskCategory } from "../models/Task.js";
-import { sendMail } from "../utils/mailer.js";
+import { Task, TaskCategory } from "../models/Task.js";
+import { sendMailDetailed } from "../utils/mailer.js";
 import { env } from "../config/env.js";
 
 /*
@@ -15,7 +15,8 @@ import { env } from "../config/env.js";
  * the task, it is only logged. Each organisation's own SMTP settings are used, as for every other HRMS email.
  */
 
-export interface Recipient { user?: unknown; employee?: unknown }
+/** `task`: the task the email is about — each address it went to (or why not) is written on its history (2026-12-09). */
+export interface Recipient { user?: unknown; employee?: unknown; task?: unknown }
 
 const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 const PRIORITY: Record<string, string> = { urgent: "Urgent", high: "High", normal: "Normal", low: "Low" };
@@ -28,23 +29,32 @@ const when = (d: Date, tz: string) => d.toLocaleString("en-GB", { weekday: "shor
 const day = (ymd: string) => new Date(`${ymd}T00:00:00Z`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
 const clock = (hhmm: string) => { const [h, m] = hhmm.split(":").map(Number); return `${h % 12 || 12}:${String(m).padStart(2, "0")} ${h < 12 ? "am" : "pm"}`; };
 
-/** Each person's address: their login's email, else the one on their employee record. People without either are skipped. */
+/**
+ * Each person's addresses: their login's email and the one on their employee record — both when they differ
+ * (2026-12-09: a person with an old login email got nothing). People without either come back with none.
+ */
 async function addresses(people: Recipient[]) {
   const userIds = people.map((p) => p.user).filter(Boolean).map(String);
   const empIds = people.map((p) => p.employee).filter(Boolean).map(String);
   const users = new Map((await User.find({ _id: { $in: userIds.map((x) => new Types.ObjectId(x)) } }).select("name email").lean()).map((u) => [String(u._id), u]));
   const emps = new Map((await Employee.find({ _id: { $in: empIds.map((x) => new Types.ObjectId(x)) } }).select("name email").lean()).map((e) => [String(e._id), e]));
-  const out: Array<{ email: string; name: string }> = [];
+  const out: Array<{ emails: string[]; name: string; task?: unknown }> = [];
   const seen = new Set<string>();
   for (const p of people) {
     const u = p.user ? users.get(String(p.user)) : undefined;
     const e = p.employee ? emps.get(String(p.employee)) : undefined;
-    const email = String(u?.email || e?.email || "").trim().toLowerCase();
-    if (!email || seen.has(email)) continue;
-    seen.add(email);
-    out.push({ email, name: String(e?.name || u?.name || "") });
+    const emails = [...new Set([u?.email, e?.email].map((x) => String(x ?? "").trim().toLowerCase()).filter((x) => x.includes("@")))]
+      .filter((x) => !seen.has(x));
+    emails.forEach((x) => seen.add(x));
+    out.push({ emails, name: String(e?.name || u?.name || ""), task: p.task });
   }
   return out;
+}
+
+/** A line on the task's history saying where its email went, so a missing email can be traced from the task itself. */
+async function noteOnTask(task: unknown, note: string) {
+  if (!task) return;
+  await Task.updateOne({ _id: task }, { $push: { history: { at: new Date(), by: null, byName: "HRMS", action: "emailed", note } } });
 }
 
 function layout(o: { heading: string; intro: string; facts: Array<[string, string]>; body?: string; button: string; note?: string }) {
@@ -65,12 +75,22 @@ const stepsHtml = (steps: string[], title = "Steps") => steps.length
   : "";
 const stepsText = (steps: string[]) => (steps.length ? `\nSteps:\n${steps.map((s, i) => `  ${i + 1}. ${s}`).join("\n")}\n` : "");
 
-/** Send one email per person, in the background. Never throws. */
+/** Send each person their email, in the background, and write the outcome on the task. Never throws. */
 function sendEach(people: Recipient[], organization: unknown, build: (name: string) => { subject: string; html: string; text: string }) {
   void (async () => {
     for (const r of await addresses(people)) {
+      if (!r.emails.length) {
+        console.warn("✉️  task email skipped: no email on file for", r.name || "someone");
+        await noteOnTask(r.task, "Not emailed: there is no email on their login or employee record");
+        continue;
+      }
       const m = build(r.name);
-      await sendMail({ to: r.email, organization: organization ? String(organization) : null, ...m });
+      for (const to of r.emails) {
+        const out = await sendMailDetailed({ to, organization: organization ? String(organization) : null, ...m });
+        if (out.sent) console.log(`✉️  sent "${m.subject}" to 1 recipient(s)`);
+        else console.error(`✉️  failed to send "${m.subject}":`, out.reason);
+        await noteOnTask(r.task, out.sent ? `Emailed to ${to}` : `Email to ${to} failed: ${out.reason ?? "unknown reason"}`);
+      }
     }
   })().catch((e) => console.error("✉️  task email failed:", e instanceof Error ? e.message : e));
 }

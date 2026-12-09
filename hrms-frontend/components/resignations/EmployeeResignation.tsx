@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { Plus, Check, X, UserMinus, Undo2, Trash2, LogOut, Loader2, DoorOpen, Calculator, Lock, ClipboardCheck, MessageSquareText } from "lucide-react";
+import { Plus, Check, X, UserMinus, Undo2, Trash2, LogOut, Loader2, DoorOpen, Calculator, Lock, ClipboardCheck, MessageSquareText, Pencil } from "lucide-react";
 import { useResignations, useReviewResignation, useWithdrawResignation, useRelieveResignation, useDeleteResignation, useSetExitDetails } from "@/hooks/useResignations";
 import { useAuth } from "@/hooks/useAuth";
 import { Card } from "@/components/ui/card";
@@ -53,6 +53,7 @@ export function EmployeeResignation({ employee }: Props) {
   const [reviewTarget, setReviewTarget] = useState<{ r: Resignation; action: "approved" | "rejected" } | null>(null);
   const [relieveTarget, setRelieveTarget] = useState<Resignation | null>(null);
   const [withdrawTarget, setWithdrawTarget] = useState<Resignation | null>(null);
+  const [editTarget, setEditTarget] = useState<Resignation | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Resignation | null>(null);
 
   if (isLoading) {
@@ -67,6 +68,20 @@ export function EmployeeResignation({ employee }: Props) {
       <Field label="Notice period" value={r.noticeRequired ? `${r.noticePeriodDays} days` : "—"} />
       <Field label="Last working day" value={fmtDate(r.lastWorkingDay)} />
       <Field label="Reason for leaving" value={r.reason || "—"} className="col-span-2 sm:col-span-3" />
+      {!!r.edits?.length && (
+        <div className="col-span-2 sm:col-span-3">
+          <p className="text-xs text-muted-foreground">Edits</p>
+          <ul className="mt-1 space-y-1 text-xs">
+            {r.edits.map((e, i) => (
+              <li key={i}>
+                <span className="font-medium">{e.changes || "Edited"}</span>
+                {e.note ? <span className="text-muted-foreground"> · {e.note}</span> : null}
+                <span className="block text-muted-foreground">{[e.byName, new Date(e.at).toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Dubai" })].filter(Boolean).join(" · ")}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </div>
   );
 
@@ -94,6 +109,9 @@ export function EmployeeResignation({ employee }: Props) {
             )}
             {current.status === "accepted" && canApprove && (
               <Button size="sm" onClick={() => setRelieveTarget(current)}><UserMinus className="h-4 w-4" />Relieve</Button>
+            )}
+            {canEdit && (current.status === "pending" || current.status === "accepted") && !current.settlement?.settled && (
+              <Button size="sm" variant="outline" onClick={() => setEditTarget(current)}><Pencil className="h-4 w-4" />Edit</Button>
             )}
             {canEdit && (
               <Button size="sm" variant="outline" onClick={() => setWithdrawTarget(current)}><Undo2 className="h-4 w-4" />Withdraw</Button>
@@ -140,6 +158,7 @@ export function EmployeeResignation({ employee }: Props) {
       )}
 
       <ResignationDialog open={dialogOpen} onOpenChange={setDialogOpen} employee={employee} />
+      <ResignationDialog open={!!editTarget} onOpenChange={(o) => !o && setEditTarget(null)} employee={employee} editing={editTarget} />
       <ReviewDialog
         open={!!reviewTarget} onOpenChange={(o) => !o && setReviewTarget(null)}
         action={reviewTarget?.action ?? "approved"}

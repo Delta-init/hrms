@@ -244,6 +244,16 @@ function TeamTasks({ scope, showSummary, summary, onOpen, series = null, onClear
           <button type="button" onClick={onClearSeries} className="ml-auto inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs text-muted-foreground hover:bg-muted"><X className="h-3 w-3" />Show all</button>
         </div>
       )}
+      {scope !== "waiting" && !series && (
+        <div className="inline-flex rounded-xl border border-border bg-muted/40 p-1 text-sm">
+          {([["open", "Open"], ["done", "Completed"], [ALL, "All"]] as const).map(([v, label]) => (
+            <button key={v} type="button" onClick={() => setStatus(v)}
+              className={cn("rounded-lg px-3 py-1.5 font-medium transition-colors", status === v ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground")}>
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
       <Card className="flex flex-wrap items-end gap-3 p-4">
         <Input placeholder="Search tasks or people…" value={search} onChange={(e) => setSearch(e.target.value)} className="h-9 min-w-[200px] flex-1" />
         <Select value={category} onValueChange={setCategory}>
@@ -400,6 +410,19 @@ function Person({ name }: { name?: string }) {
   );
 }
 
+/** On a finished task: who approved it and when (2026-12-09: "once approved it vanishes"). */
+function DoneLine({ task }: { task: Task }) {
+  if (task.status !== "done") return null;
+  const ok = [...(task.reviews ?? [])].reverse().find((r) => r.action === "approved");
+  const at = ok?.at ?? task.doneAt;
+  const when = at ? new Date(at).toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Dubai" }) : "";
+  return (
+    <span className="mt-0.5 block text-[11px] text-emerald-700 dark:text-emerald-400">
+      {ok ? `Approved by ${ok.byName || "—"}` : "Done"}{when ? ` · ${when}` : ""}
+    </span>
+  );
+}
+
 function TaskRow({ task, onOpen, nested = false }: { task: Task; onOpen: (id: string) => void; nested?: boolean }) {
   return (
     <tr className={cn("cursor-pointer border-b border-border/60 last:border-0 hover:bg-muted/30", nested && "bg-muted/20")} onClick={() => onOpen(task._id)}>
@@ -407,7 +430,7 @@ function TaskRow({ task, onOpen, nested = false }: { task: Task; onOpen: (id: st
       <td className="px-4 py-3"><Person name={task.assignee?.name} /></td>
       <td className="px-4 py-3"><Progress task={task} /></td>
       <td className="px-4 py-3"><DocsCell tasks={[task]} /></td>
-      <td className="px-4 py-3"><DueLine task={task} /></td>
+      <td className="px-4 py-3"><DueLine task={task} /><DoneLine task={task} /></td>
       <td className="px-4 py-3"><StatusPill task={task} /></td>
     </tr>
   );

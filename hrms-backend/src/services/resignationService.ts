@@ -1,6 +1,7 @@
 import { closeLoginIfLeft } from "./leaverLogin.js";
 import { Resignation } from "../models/Resignation.js";
 import { Employee } from "../models/Employee.js";
+import { User } from "../models/User.js";
 import type { CreateResignationInput, ReviewResignationInput, UpdateResignationInput, ExitDetailsInput, ClearanceInput, ClearanceItemUpdateInput, ExitInterviewInput } from "../validations/resignationValidation.js";
 import type { PaginationQuery, IResignation, ClearanceDepartment } from "../types/index.js";
 import { buildPagination } from "../utils/response.js";
@@ -133,13 +134,31 @@ export class ResignationService {
     return record;
   }
 
-  async update(id: string, input: UpdateResignationInput) {
+  /**
+   * Edit the details. Pending, or accepted while the person serves notice (2026-12-09: "once I submit it I can't
+   * edit it again"); not once they're relieved, rejected or withdrawn, nor once the settlement is settled.
+   * Every edit is written down with what changed; once accepted it needs a reason.
+   */
+  async update(id: string, input: UpdateResignationInput, actorId?: string) {
     const record = await Resignation.findOne(scoped({ _id: id }));
     if (!record) throw Object.assign(new Error("Resignation not found"), { statusCode: 404 });
-    if (record.status !== "pending") {
-      throw Object.assign(new Error("Only a pending resignation can be edited"), { statusCode: 400 });
+    if (record.status !== "pending" && record.status !== "accepted") {
+      throw Object.assign(new Error(`A ${record.status} resignation can't be edited`), { statusCode: 400 });
     }
-    Object.assign(record, input);
+    if (record.settlement?.settled) {
+      throw Object.assign(new Error("The final settlement is already settled, so this can't be edited"), { statusCode: 400 });
+    }
+    const { editNote, ...fields } = input;
+    const note = (editNote ?? "").trim();
+    if (record.status === "accepted" && note.length < 3) {
+      throw Object.assign(new Error("Say why it's being changed"), { statusCode: 400 });
+    }
+    const ymd = (d: unknown) => (d ? new Date(d as string).toISOString().slice(0, 10) : "—");
+    const before = {
+      type: record.resignationType, date: ymd(record.resignationDate), notice: record.noticeRequired ? `${record.noticePeriodDays} days` : "none",
+      lwd: ymd(record.lastWorkingDay), reason: record.reason ?? "",
+    };
+    Object.assign(record, fields);
     // Waiving notice makes the exit immediate (0 days, LWD = resign date).
     if (record.noticeRequired === false) {
       record.noticePeriodDays = 0;
@@ -147,6 +166,19 @@ export class ResignationService {
     } else if ((input.noticePeriodDays !== undefined || input.resignationDate || input.noticeRequired) && input.lastWorkingDay === undefined) {
       // Recompute LWD if notice/date/toggle changed and no explicit LWD supplied.
       record.lastWorkingDay = addDays(record.resignationDate, record.noticePeriodDays);
+    }
+    const after = {
+      type: record.resignationType, date: ymd(record.resignationDate), notice: record.noticeRequired ? `${record.noticePeriodDays} days` : "none",
+      lwd: ymd(record.lastWorkingDay), reason: record.reason ?? "",
+    };
+    const words: Record<keyof typeof before, string> = { type: "Type", date: "Submitted on", notice: "Notice", lwd: "Last working day", reason: "Reason" };
+    const changes = (Object.keys(before) as Array<keyof typeof before>)
+      .filter((k) => before[k] !== after[k])
+      .map((k) => (k === "reason" ? "Reason changed" : `${words[k]} ${before[k]} → ${after[k]}`))
+      .join("; ");
+    if (changes || note) {
+      const who = actorId ? await User.findById(actorId).select("name").lean<{ name?: string } | null>() : null;
+      record.edits = [...(record.edits ?? []), { at: new Date(), by: (actorId ?? null) as never, byName: who?.name ?? "", changes, note }] as never;
     }
     await record.save();
     return Resignation.findById(id).populate(POP);

@@ -1540,6 +1540,7 @@ export interface IResignation extends Document {
   reviewNote?: string;
   createdAt: Date;
   updatedAt: Date;
+  edits?: Array<{ at: Date; by?: Types.ObjectId | null; byName?: string; changes?: string; note?: string }>;
 }
 
 // ─── Probation confirmation ─────────────────────────────────────────────────

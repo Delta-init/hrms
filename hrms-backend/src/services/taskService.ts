@@ -160,7 +160,7 @@ export class TaskService {
     });
     // The task itself by email, in the background (2026-11-26).
     await emailTaskAssigned(
-      [...people.values()].map((e) => ({ user: e.user, employee: e._id })),
+      [...people.values()].map((e) => ({ user: e.user, employee: e._id, task: created.find((c) => String(c.assignee) === String(e._id))?._id })),
       { title: input.title, details: input.details, category: input.category, priority: input.priority, steps: input.steps, needsApproval: input.needsApproval, proofRequired: input.proofRequired, dueAt: input.dueAt, attachments: attachments.length },
       byName, getOrgId(),
     );
@@ -190,7 +190,7 @@ export class TaskService {
     }
     const skip = (q.page - 1) * q.limit;
     const [rows, total] = await Promise.all([
-      Task.find(filter).populate(POP).sort(q.scope === "mine" ? { status: 1, dueAt: 1 } : { dueAt: 1, createdAt: -1 })
+      Task.find(filter).populate(POP).sort(q.scope === "mine" ? { status: 1, dueAt: 1 } : q.status === "done" ? { doneAt: -1 } : { dueAt: 1, createdAt: -1 })
         .skip(skip).limit(q.limit).select("-history").lean(),
       Task.countDocuments(filter),
     ]);
@@ -198,11 +198,17 @@ export class TaskService {
     return { records: rows.map((r) => shape(r as Record<string, unknown>, now)), total, page: q.page, limit: q.limit };
   }
 
-  /** One task, with its history. The assignee, or anyone with tasks:view. */
-  async get(id: string, viewer: { userId: string; canView: boolean }) {
+  /**
+   * One task, with its history. The assignee, whoever gave it, an approver while it waits for approval,
+   * or anyone with tasks:view.
+   */
+  async get(id: string, viewer: { userId: string; canView: boolean; canApprove?: boolean }) {
     const t = await Task.findOne(scoped({ _id: id })).populate(POP).lean();
     if (!t) throw fail("Task not found", 404);
-    if (!viewer.canView && String(t.assigneeUser) !== viewer.userId) throw fail("Task not found", 404);
+    const by = t.assignedBy as unknown as { _id?: unknown } | null;
+    const gaveIt = String(by?._id ?? by ?? "") === viewer.userId;
+    const approving = !!viewer.canApprove && t.status === "submitted";
+    if (!viewer.canView && !gaveIt && !approving && String(t.assigneeUser) !== viewer.userId) throw fail("Task not found", 404);
     return shape(t as Record<string, unknown>);
   }
 
@@ -372,7 +378,7 @@ export class TaskService {
       });
     }
     // Sent back: the reason by email too, since they have to act on it.
-    if (!approve) emailSentBack({ user: t.assigneeUser, employee: t.assignee }, t.title, note ?? "", byName, t.organization);
+    if (!approve) emailSentBack({ user: t.assigneeUser, employee: t.assignee, task: t._id }, t.title, note ?? "", byName, t.organization);
     return this.get(id, { userId: actorId, canView: true });
   }
 }

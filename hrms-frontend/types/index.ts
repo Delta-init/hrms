@@ -2229,6 +2229,8 @@ export interface Resignation {
   reviewedBy?: { _id: string; name: string } | string | null;
   reviewedAt?: string | null;
   reviewNote?: string;
+  /** Each edit after it was recorded (2026-12-09). */
+  edits?: Array<{ at: string; byName?: string; changes?: string; note?: string }>;
   createdAt: string;
   updatedAt: string;
 }

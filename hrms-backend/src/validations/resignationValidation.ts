@@ -32,6 +32,8 @@ export const updateResignationSchema = z.object({
   noticePeriodDays: z.coerce.number().min(0).optional(),
   lastWorkingDay: z.coerce.date().optional().nullable(),
   reason: z.string().max(1000).optional().nullable(),
+  /** Why it's being changed — needed once the resignation has been accepted (2026-12-09). */
+  editNote: z.string().max(500).optional(),
 });
 
 export const exitDetailsSchema = z.object({
