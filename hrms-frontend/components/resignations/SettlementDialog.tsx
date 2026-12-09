@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { Loader2, RefreshCw, Save, CheckCircle2, Printer, Plus, Trash2, Lock } from "lucide-react";
+import { Loader2, RefreshCw, Save, CheckCircle2, Printer, Plus, Trash2, Lock, Send } from "lucide-react";
 import {
   ResponsiveDialog, ResponsiveDialogContent, ResponsiveDialogHeader,
   ResponsiveDialogTitle, ResponsiveDialogFooter,
@@ -10,7 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
-import { usePreviewSettlement, useSaveSettlement, useFinaliseSettlement, useCrmHandover } from "@/hooks/useResignations";
+import { usePreviewSettlement, useSaveSettlement, useFinaliseSettlement, useCrmHandover, useSendSettlementToAccounts } from "@/hooks/useResignations";
 import { CrmHandoverCard } from "@/components/resignations/CrmHandoverCard";
 import { useAuth } from "@/hooks/useAuth";
 import { printSettlement } from "@/components/resignations/printSettlement";
@@ -32,13 +32,17 @@ export function SettlementDialog({ open, onOpenChange, resignation: r }: Props) 
   const { mutate: preview, isPending: previewing } = usePreviewSettlement();
   const { mutate: save, isPending: saving } = useSaveSettlement();
   const { mutate: finalise, isPending: finalising } = useFinaliseSettlement();
+  const { mutate: sendToAccounts, isPending: sending } = useSendSettlementToAccounts();
+  const [confirmSend, setConfirmSend] = useState(false);
   // Their CRM work comes first: finalising waits until every CRM is clear (the server checks again).
   const { data: handover, refetch: recheckHandover } = useCrmHandover(r._id, open);
   const handoverPending = !!handover?.configured && !handover.ready;
 
   const [result, setResult] = useState<FinalSettlement | null>(null);
-  const [leaveDays, setLeaveDays] = useState("0");
-  const [noticeDays, setNoticeDays] = useState("0");
+  // "" = let HRMS work it out (2026-12-09); a number = HR's own figure.
+  const [leaveDays, setLeaveDays] = useState("");
+  const [noticeDays, setNoticeDays] = useState("");
+  const [finalDays, setFinalDays] = useState("");
   const [gratuityOverride, setGratuityOverride] = useState("");
   const [notes, setNotes] = useState("");
   const [extraEarnings, setExtraEarnings] = useState<SettlementLine[]>([]);
@@ -48,9 +52,11 @@ export function SettlementDialog({ open, onOpenChange, resignation: r }: Props) 
   const settled = !!result?.settled || !!r.settlement?.settled;
   const readOnly = settled || !canEdit;
 
+  const num = (v: string) => (v.trim() === "" ? undefined : Number(v) || 0);
   const buildInput = () => ({
-    leaveEncashmentDays: Number(leaveDays) || 0,
-    noticeShortfallDays: Number(noticeDays) || 0,
+    leaveEncashmentDays: num(leaveDays),
+    noticeShortfallDays: num(noticeDays),
+    finalMonthDays: num(finalDays) ?? null,
     gratuityOverride: gratuityOverride === "" ? null : Number(gratuityOverride),
     extraEarnings: extraEarnings.filter((l) => l.label.trim() && l.amount),
     extraDeductions: extraDeductions.filter((l) => l.label.trim() && l.amount),
@@ -61,19 +67,39 @@ export function SettlementDialog({ open, onOpenChange, resignation: r }: Props) 
   useEffect(() => {
     if (!open) return;
     const s = r.settlement;
-    setLeaveDays(s ? String(s.leaveEncashmentDays ?? 0) : "0");
-    setNoticeDays(s ? String(s.noticeShortfallDays ?? 0) : "0");
-    setGratuityOverride("");
+    // A saved draft brings back everything HR typed; a new one starts with HRMS's own figures.
+    setLeaveDays(s ? String(s.leaveEncashmentDays ?? 0) : "");
+    setNoticeDays(s ? String(s.noticeShortfallDays ?? 0) : "");
+    setFinalDays(s?.finalMonthDays != null ? String(s.finalMonthDays) : "");
+    setGratuityOverride(s?.gratuityOverride != null ? String(s.gratuityOverride) : "");
     setNotes(s?.notes ?? "");
-    setExtraEarnings([]);
-    setExtraDeductions([]);
+    setExtraEarnings(s?.extraEarnings ?? []);
+    setExtraDeductions(s?.extraDeductions ?? []);
     setResult(s ?? null);
+    setPrimed(false);
     // Fresh compute reflecting current dues.
-    preview({ id: r._id, data: s ? { leaveEncashmentDays: s.leaveEncashmentDays, noticeShortfallDays: s.noticeShortfallDays, notes: s.notes ?? undefined } : {} }, { onSuccess: setResult });
+    preview({ id: r._id, data: s ? {
+      leaveEncashmentDays: s.leaveEncashmentDays, noticeShortfallDays: s.noticeShortfallDays, finalMonthDays: s.finalMonthDays ?? null,
+      gratuityOverride: s.gratuityOverride ?? null, extraEarnings: s.extraEarnings ?? [], extraDeductions: s.extraDeductions ?? [], notes: s.notes ?? undefined,
+    } : {} }, { onSuccess: (x) => { setResult(x); setPrimed(true); } });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, r._id]);
 
   const recalc = () => preview({ id: r._id, data: buildInput() }, { onSuccess: setResult });
+  // The total follows what's typed, without pressing Recalculate (2026-12-09).
+  const [primed, setPrimed] = useState(false);
+  const inputKey = JSON.stringify(buildInput());
+  useEffect(() => {
+    if (!open || !primed || readOnly) return;
+    const t = setTimeout(recalc, 450);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inputKey]);
+  const sug = result?.suggested;
+  const auto = (n?: number) => (n == null ? "auto" : `auto: ${n}`);
+  const acc = result?.accounts ?? null;
+  const canSend = settled && canApprove && (result?.netPayable ?? 0) > 0 && (!acc || acc.status === "rejected");
+  const onSend = () => sendToAccounts(r._id, { onSuccess: (s) => { setResult(s); setConfirmSend(false); }, onError: () => setConfirmSend(false) });
   const onSave = () => save({ id: r._id, data: buildInput() }, { onSuccess: setResult });
   const onFinalise = () => finalise(r._id, {
     onSuccess: (s) => { setResult(s); setConfirmSettle(false); },
@@ -111,14 +137,21 @@ export function SettlementDialog({ open, onOpenChange, resignation: r }: Props) 
           <p className="text-xs text-muted-foreground">{emp?.name} · {emp?.employeeCode ?? ""} · exit {new Date(r.lastWorkingDay).toLocaleDateString(undefined, { day: "2-digit", month: "short", year: "numeric" })}</p>
 
           {/* Inputs */}
-          <div className="grid grid-cols-1 gap-3 rounded-xl border border-border p-3 sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-3 rounded-xl border border-border p-3 sm:grid-cols-4">
+            <div className="space-y-1.5">
+              <Label className="text-xs">Last month salary (days)</Label>
+              <Input type="number" min="0" max="31" step="0.5" placeholder={auto(sug?.finalMonthDays)} value={finalDays} onChange={(e) => setFinalDays(e.target.value)} disabled={readOnly} />
+              {sug?.finalMonthPaidByPayslip && <p className="text-[10px] text-muted-foreground">That month already has a payslip.</p>}
+            </div>
             <div className="space-y-1.5">
               <Label className="text-xs">Leave encashment (days)</Label>
-              <Input type="number" min="0" step="0.5" value={leaveDays} onChange={(e) => setLeaveDays(e.target.value)} disabled={readOnly} />
+              <Input type="number" min="0" step="0.5" placeholder={auto(sug?.leaveEncashmentDays)} value={leaveDays} onChange={(e) => setLeaveDays(e.target.value)} disabled={readOnly} />
+              {sug && <p className="text-[10px] text-muted-foreground">Annual leave left: {sug.leaveEncashmentDays}</p>}
             </div>
             <div className="space-y-1.5">
               <Label className="text-xs">Notice shortfall (days)</Label>
-              <Input type="number" min="0" step="0.5" value={noticeDays} onChange={(e) => setNoticeDays(e.target.value)} disabled={readOnly} />
+              <Input type="number" min="0" step="0.5" placeholder={auto(sug?.noticeShortfallDays)} value={noticeDays} onChange={(e) => setNoticeDays(e.target.value)} disabled={readOnly} />
+              {sug && <p className="text-[10px] text-muted-foreground">Worked out: {sug.noticeShortfallDays}</p>}
             </div>
             <div className="space-y-1.5">
               <Label className="text-xs">Gratuity override</Label>
@@ -137,7 +170,7 @@ export function SettlementDialog({ open, onOpenChange, resignation: r }: Props) 
           {!readOnly && (
             <div className="flex items-center gap-2">
               <Button variant="outline" size="sm" onClick={recalc} disabled={previewing}><RefreshCw className={`h-3.5 w-3.5 ${previewing ? "animate-spin" : ""}`} />Recalculate</Button>
-              <p className="text-[11px] text-muted-foreground">Gratuity, loans, reimbursements &amp; one-time entries are pulled in automatically.</p>
+              <p className="text-[11px] text-muted-foreground">Last month&apos;s salary, annual leave left, notice shortfall, gratuity, loans, reimbursements &amp; one-time entries are filled in automatically. Change any number and the total follows.</p>
             </div>
           )}
 
@@ -170,6 +203,20 @@ export function SettlementDialog({ open, onOpenChange, resignation: r }: Props) 
             </div>
           )}
 
+          {settled && acc && (
+            <div className={`rounded-xl border px-4 py-3 text-sm ${acc.status === "paid" ? "border-emerald-500/30 bg-emerald-500/5" : acc.status === "rejected" ? "border-red-500/30 bg-red-500/5" : "border-amber-500/30 bg-amber-500/5"}`}>
+              <p className="font-medium">
+                {acc.status === "paid" ? "Paid by accounts" : acc.status === "rejected" ? "Rejected by accounts" : "With accounts — waiting to be paid"}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                {[acc.sentAt && `Sent ${new Date(acc.sentAt).toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Dubai" })}`,
+                  acc.paidOn && `paid ${new Date(acc.paidOn).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}`,
+                  acc.paymentRef && `ref ${acc.paymentRef}`].filter(Boolean).join(" · ")}
+              </p>
+              {acc.status === "rejected" && acc.financeNote && <p className="mt-1 text-xs">Reason: {acc.financeNote}</p>}
+            </div>
+          )}
+
           {open && <CrmHandoverCard resignationId={r._id} settled={settled} />}
         </div>
 
@@ -178,6 +225,11 @@ export function SettlementDialog({ open, onOpenChange, resignation: r }: Props) 
           <div className="flex-1" />
           <Button variant="outline" onClick={() => onOpenChange(false)}>Close</Button>
           {!settled && canEdit && <Button variant="outline" onClick={onSave} disabled={saving || previewing}>{saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}Save draft</Button>}
+          {canSend && (
+            <Button onClick={() => setConfirmSend(true)} disabled={sending}>
+              {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}{acc?.status === "rejected" ? "Send to accounts again" : "Send to accounts"}
+            </Button>
+          )}
           {!settled && canApprove && (
             <Button
               onClick={() => setConfirmSettle(true)} disabled={finalising || previewing || handoverPending}
@@ -194,6 +246,12 @@ export function SettlementDialog({ open, onOpenChange, resignation: r }: Props) 
         title="Finalise settlement?"
         description="This locks the settlement and marks the included dues as paid — outstanding loans are closed, approved reimbursements and pending one-time entries are consumed so they won't be paid again through payroll. Save any changes first."
         confirmLabel="Finalise" isPending={finalising} onConfirm={onFinalise}
+      />
+      <ConfirmDialog
+        open={confirmSend} onOpenChange={setConfirmSend}
+        title="Send to accounts?"
+        description={`Accounts get ${money(result?.netPayable ?? 0)} as a "Final settlement" payment on their One-time payments page, with this breakdown, to pay or reject. It also keeps ${emp?.name ?? "them"} off payroll from their last month.`}
+        confirmLabel="Send" isPending={sending} onConfirm={onSend}
       />
     </ResponsiveDialog>
   );

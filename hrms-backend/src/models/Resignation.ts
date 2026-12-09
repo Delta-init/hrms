@@ -25,6 +25,15 @@ const settlementSchema = new Schema(
     settled: { type: Boolean, default: false },
     settledAt: { type: Date, default: null },
     notes: { type: String, trim: true, maxlength: 1000 },
+    /** HR's own inputs, kept so reopening the settlement shows them again (2026-12-09). */
+    gratuityOverride: { type: Number, default: null },
+    finalMonthDays: { type: Number, default: null },
+    extraEarnings: { type: [settlementLineSchema], default: [] },
+    extraDeductions: { type: [settlementLineSchema], default: [] },
+    /** Sent to accounts (2026-12-09): the finance-paid one-time payment carrying the net. */
+    accountsPayment: { type: Schema.Types.ObjectId, ref: "OneTimeAdjustment", default: null },
+    sentToAccountsAt: { type: Date, default: null },
+    sentToAccountsBy: { type: Schema.Types.ObjectId, ref: "User", default: null },
   },
   { _id: false }
 );

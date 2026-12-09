@@ -62,6 +62,8 @@ export const settlementInputSchema = z.object({
   leaveEncashmentDays: z.coerce.number().min(0).optional(),
   noticeShortfallDays: z.coerce.number().min(0).optional(),
   gratuityOverride: z.coerce.number().min(0).optional().nullable(),
+  /** Days of the last month paid as salary; left out = worked out from the last working day (2026-12-09). */
+  finalMonthDays: z.coerce.number().min(0).max(31).optional().nullable(),
   extraEarnings: z.array(settlementLineSchema).optional(),
   extraDeductions: z.array(settlementLineSchema).optional(),
   notes: z.string().max(1000).optional().nullable(),

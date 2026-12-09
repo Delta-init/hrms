@@ -2350,6 +2350,16 @@ export interface FinalSettlement {
   settled: boolean;
   settledAt?: string | null;
   notes?: string;
+  /** HR's own inputs, stored with the draft (2026-12-09). */
+  gratuityOverride?: number | null;
+  finalMonthDays?: number | null;
+  extraEarnings?: SettlementLine[];
+  extraDeductions?: SettlementLine[];
+  sentToAccountsAt?: string | null;
+  /** What HRMS worked out by itself. */
+  suggested?: { leaveEncashmentDays: number; noticeShortfallDays: number; finalMonthDays: number; finalMonthPaidByPayslip: boolean };
+  /** Where the payment sent to accounts stands. */
+  accounts?: { status: "with_finance" | "paid" | "rejected"; sentAt: string | null; paidOn?: string | null; paymentRef?: string; financeNote?: string } | null;
 }
 export interface SettlementInput {
   leaveEncashmentDays?: number;

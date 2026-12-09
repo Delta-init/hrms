@@ -1625,6 +1625,17 @@ export interface IFinalSettlement {
   settled: boolean;
   settledAt?: Date | null;
   notes?: string;
+  gratuityOverride?: number | null;
+  finalMonthDays?: number | null;
+  extraEarnings?: ISettlementLine[];
+  extraDeductions?: ISettlementLine[];
+  accountsPayment?: unknown;
+  sentToAccountsAt?: Date | null;
+  sentToAccountsBy?: unknown;
+  /** What HRMS worked out by itself, for the form to show beside HR's numbers (not stored). */
+  suggested?: { leaveEncashmentDays: number; noticeShortfallDays: number; finalMonthDays: number; finalMonthPaidByPayslip: boolean };
+  /** Where the payment sent to accounts stands (not stored; read live). */
+  accounts?: { status: "with_finance" | "paid" | "rejected"; sentAt: Date | null; paidOn?: Date | null; paymentRef?: string; financeNote?: string } | null;
 }
 
 /** One step of a leaver's handover in a CRM — see Resignation's crmHandoverSchema. */

@@ -137,6 +137,13 @@ export const saveExitInterview = async (req: AuthenticatedRequest, res: Response
   } catch (error) { next(error); }
 };
 
+/** Send a finalised settlement's net to accounts to pay (2026-12-09). */
+export const sendSettlementToAccounts = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    sendSuccess(res, "Sent to accounts", await settlementService.sendToAccounts(req.params.id, req.user!.userId));
+  } catch (error) { next(error); }
+};
+
 export const finaliseSettlement = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
   try {
     sendSuccess(res, "Settlement finalised", await settlementService.settle(req.params.id));
