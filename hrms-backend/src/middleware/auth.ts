@@ -5,6 +5,9 @@ import { sendError } from "../utils/response.js";
 import { Role } from "../models/Role.js";
 import { User } from "../models/User.js";
 import { runWithOrg } from "../utils/orgContext.js";
+import { Types } from "mongoose";
+import { Organization } from "../models/Organization.js";
+import { hasPermission } from "./permissions.js";
 
 export const authenticate = async (
   req: AuthenticatedRequest,
@@ -54,10 +57,17 @@ export const authenticate = async (
 
     // Resolve the active organization for tenant scoping:
     //  - Super Admin (global): trust the X-Org-Id header from the switcher.
+    //  - A role with orgSwitch:view (2026-12-09): the header too, but only an active organisation, and their own
+    //    org when none is chosen — never unscoped, and never the Super Admin's bypasses.
     //  - Everyone else: forced to their own org (header ignored — no spoofing).
     const superAdmin = role.isSystemRole && role.roleName === "Super Admin";
     const headerOrg = (req.headers["x-org-id"] as string | undefined)?.trim() || null;
-    const orgId = superAdmin ? headerOrg : (user.organization ? String(user.organization) : null);
+    const ownOrg = user.organization ? String(user.organization) : null;
+    let orgId = superAdmin ? headerOrg : ownOrg;
+    if (!superAdmin && headerOrg && headerOrg !== ownOrg && hasPermission(role, "orgSwitch", "view")
+      && Types.ObjectId.isValid(headerOrg) && (await Organization.exists({ _id: headerOrg, status: "active" }))) {
+      orgId = headerOrg;
+    }
 
     runWithOrg({ orgId, isSuperAdmin: superAdmin }, () => next());
   } catch (error: unknown) {

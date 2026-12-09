@@ -18,7 +18,8 @@ import type { AuthUser } from "@/types";
 export function useOrgTimeZone(): string {
   const { data: session } = useSession();
   const user = session?.user as AuthUser | undefined;
-  const isSuperAdmin = !!(user?.role?.isSystemRole && user.role.roleName === "Super Admin");
+  // A role that may switch organisation (2026-12-09) reads the selected org's zone too.
+  const isSuperAdmin = !!(user?.role?.isSystemRole && user.role.roleName === "Super Admin") || !!user?.role?.permissions?.orgSwitch?.view;
 
   // Already in cache for a Super Admin — the switcher loads it on every page.
   const { data: orgs } = useAllOrganizations(isSuperAdmin);

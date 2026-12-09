@@ -58,6 +58,8 @@ export const HRMS_MODULES = [
   "reports",
   "performance",
   "organizations",
+  // Switching organisation with this role's own permissions (2026-12-09).
+  "orgSwitch",
   "users",
   "roles",
   // DGO Points. Employees need none of these for their own points; these are
@@ -108,6 +110,7 @@ export const MODULE_LABELS: Record<HrmsModule, string> = {
   reports: "Reports",
   performance: "Performance",
   organizations: "Organizations",
+  orgSwitch: "Switch organisation (tick View)",
   users: "Users",
   roles: "Roles & Permissions",
   dgoApprovals: "DGO Points · Approvals",
