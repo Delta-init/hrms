@@ -34,6 +34,16 @@ export const setPasswordSchema = z.object({
     ),
 });
 
+// Forgot password (2026-12-10): ask for a link, then reset with it.
+export const forgotPasswordSchema = z.object({
+  email: z.string().email("Invalid email address"),
+});
+export const resetPasswordSchema = z.object({
+  email: z.string().email("Invalid email address"),
+  token: z.string().min(20, "This reset link is incomplete").max(200),
+  newPassword: setPasswordSchema.shape.newPassword,
+});
+
 // ── Onboarding: mandatory profile the user fills on first login ──────────────
 const req = (msg: string, max = 200) => z.string().min(1, msg).max(max);
 const opt = (max = 200) => z.string().max(max).optional().or(z.literal(""));
@@ -149,4 +159,5 @@ export type LoginInput = z.infer<typeof loginSchema>;
 export type RefreshTokenInput = z.infer<typeof refreshTokenSchema>;
 export type ChangePasswordInput = z.infer<typeof changePasswordSchema>;
 export type SetPasswordInput = z.infer<typeof setPasswordSchema>;
+export type ResetPasswordInput = z.infer<typeof resetPasswordSchema>;
 export type CompleteProfileInput = z.infer<typeof completeProfileSchema>;

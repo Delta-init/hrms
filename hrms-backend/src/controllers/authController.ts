@@ -6,6 +6,8 @@ import {
   refreshTokenSchema,
   changePasswordSchema,
   setPasswordSchema,
+  forgotPasswordSchema,
+  resetPasswordSchema,
   completeProfileSchema,
 } from "../validations/authValidation.js";
 import { sendSuccess, sendError } from "../utils/response.js";
@@ -87,6 +89,24 @@ export const ssoLogin = async (req: Request, res: Response, next: NextFunction):
   } catch (error) {
     next(error);
   }
+};
+
+/** Forgot password: always the same answer, so it says nothing about which emails have accounts (2026-12-10). */
+export const forgotPassword = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const parsed = forgotPasswordSchema.safeParse(req.body);
+    if (!parsed.success) { sendError(res, "Validation failed", 400, parsed.error.flatten().fieldErrors); return; }
+    await authService.forgotPassword(parsed.data.email);
+    sendSuccess(res, "If that email has an HRMS account, we've sent a reset link to it.", null, 200);
+  } catch (error) { next(error); }
+};
+
+export const resetPassword = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const parsed = resetPasswordSchema.safeParse(req.body);
+    if (!parsed.success) { sendError(res, "Validation failed", 400, parsed.error.flatten().fieldErrors); return; }
+    sendSuccess(res, "Your password has been reset. Sign in with it now.", await authService.resetPassword(parsed.data), 200);
+  } catch (error) { next(error); }
 };
 
 export const setPassword = async (req: Request, res: Response, next: NextFunction): Promise<void> => {

@@ -102,6 +102,12 @@ const userSchema = new Schema<IUser>(
       type: Number,
       default: 0,
     },
+    /**
+     * Forgot password (2026-12-10): a SHA-256 of the emailed key — never the key itself — and when it stops
+     * working. Single use: cleared when the password is reset.
+     */
+    resetTokenHash: { type: String, default: null, select: false },
+    resetTokenExpires: { type: Date, default: null, select: false },
   },
   {
     timestamps: true,

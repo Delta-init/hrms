@@ -1,11 +1,14 @@
 import bcrypt from "bcryptjs";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { sendMail } from "../utils/mailer.js";
+import { env } from "../config/env.js";
 import { User } from "../models/User.js";
 import { Employee } from "../models/Employee.js";
 import { AuditLog } from "../models/AuditLog.js";
 import { ConsumedTicket } from "../models/ConsumedTicket.js";
 import { signAccessToken, signRefreshToken, verifyRefreshToken, signTicket, verifyTicket } from "../utils/jwt.js";
 import type { ImpersonationTicket } from "../utils/jwt.js";
-import type { LoginInput, ChangePasswordInput, SetPasswordInput, CompleteProfileInput } from "../validations/authValidation.js";
+import type { LoginInput, ChangePasswordInput, SetPasswordInput, CompleteProfileInput, ResetPasswordInput } from "../validations/authValidation.js";
 import type { IUser, IRole } from "../types/index.js";
 import { scoped } from "../utils/orgContext.js";
 import { missingRequiredDocs } from "../config/documentRequirements.js";
@@ -49,6 +52,9 @@ async function assertNotRestrictedMobile(user: { _id: unknown; organization?: un
     );
   }
 }
+
+/** How long a forgot-password link works (2026-12-10). */
+const RESET_MINUTES = 30;
 
 export class AuthService {
   async login(input: LoginInput, userAgent?: string) {
@@ -243,6 +249,52 @@ export class AuthService {
    * First-password / invite-accept flow. An invited user sets their real
    * password using the temporary one the admin issued.
    */
+  /**
+   * Forgot password (2026-12-10). Emails a link that works once, for 30 minutes. Answers the same whether or not
+   * the email has an account, so nobody can probe for accounts; a deactivated account is sent nothing.
+   */
+  async forgotPassword(email: string) {
+    const user = await User.findOne({ email: email.toLowerCase().trim() }).select("name email status organization");
+    if (!user || user.status === "inactive") return;
+    const token = randomBytes(32).toString("hex");
+    user.resetTokenHash = createHash("sha256").update(token).digest("hex");
+    user.resetTokenExpires = new Date(Date.now() + RESET_MINUTES * 60_000);
+    await user.save();
+    const url = `${env.CLIENT_URL}/reset-password?email=${encodeURIComponent(user.email)}&token=${token}`;
+    const name = String(user.name || "there").replace(/[&<>"']/g, "");
+    const sent = await sendMail({
+      to: user.email,
+      organization: user.organization ? String(user.organization) : null,
+      subject: "Reset your Delta HRMS password",
+      html: `<div style="font-family:system-ui,Segoe UI,Arial,sans-serif;max-width:520px;margin:auto;color:#222">` +
+        `<h2 style="color:#4f46e5;margin:0 0 8px">Reset your password</h2>` +
+        `<p>Hi ${name}, someone asked to reset the password for your Delta HRMS account.</p>` +
+        `<p><a href="${url}" style="display:inline-block;background:#4f46e5;color:#fff;padding:10px 18px;border-radius:8px;text-decoration:none">Choose a new password</a></p>` +
+        `<p style="color:#666;font-size:13px">The link works once and expires in ${RESET_MINUTES} minutes. If it wasn't you, ignore this email — your password stays as it is.</p></div>`,
+      text: `Hi ${name},\n\nReset your Delta HRMS password here (works once, expires in ${RESET_MINUTES} minutes):\n${url}\n\nIf it wasn't you, ignore this email.\n`,
+    });
+    if (!sent) console.warn(`🔑 password reset email not sent for user ${String(user._id)}`);
+  }
+
+  /** Set a new password with a reset link. Signs them out everywhere; an invited account is activated. */
+  async resetPassword(input: ResetPasswordInput) {
+    const user = await User.findOne({ email: input.email.toLowerCase().trim() }).select("+password +resetTokenHash +resetTokenExpires status");
+    const bad = () => Object.assign(new Error("This reset link is invalid or has expired — ask for a new one"), { statusCode: 400 });
+    if (!user || user.status === "inactive" || !user.resetTokenHash || !user.resetTokenExpires) throw bad();
+    const given = Buffer.from(createHash("sha256").update(input.token).digest("hex"));
+    const stored = Buffer.from(user.resetTokenHash);
+    if (given.length !== stored.length || !timingSafeEqual(given, stored)) throw bad();
+    if (user.resetTokenExpires.getTime() < Date.now()) throw bad();
+    user.password = input.newPassword;
+    user.mustResetPassword = false;
+    if (user.status === "invited") user.status = "active";
+    user.tokenVersion = (user.tokenVersion ?? 0) + 1;
+    user.resetTokenHash = null;
+    user.resetTokenExpires = null;
+    await user.save();
+    return { email: user.email };
+  }
+
   async setPassword(input: SetPasswordInput, userAgent?: string) {
     const user = await User.findOne({ email: input.email.toLowerCase() })
       .select("+password")

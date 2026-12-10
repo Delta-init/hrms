@@ -165,6 +165,8 @@ export interface IUser extends Document {
   /** When an invitation email last went out, so a stopped batch can resume. */
   invitedAt?: Date | null;
   mustResetPassword: boolean;
+  resetTokenHash?: string | null;
+  resetTokenExpires?: Date | null;
   profileCompleted: boolean;
   /** When the HRMS guide video was first seen or skipped — see the model. */
   guideSeenAt?: Date | null;

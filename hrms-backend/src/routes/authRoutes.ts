@@ -3,6 +3,8 @@ import {
   login,
   ssoLogin,
   setPassword,
+  forgotPassword,
+  resetPassword,
   exchange,
   refreshToken,
   getProfile, markGuideSeen,
@@ -33,6 +35,9 @@ router.post("/login", authLimiter, login);
 // just a one-time token from the portal rather than a password.
 router.post("/sso-login", authLimiter, ssoLogin);
 router.post("/set-password", authLimiter, setPassword);
+// Forgot password (2026-12-10).
+router.post("/forgot-password", authLimiter, forgotPassword);
+router.post("/reset-password", authLimiter, resetPassword);
 router.post("/exchange", tokenLimiter, exchange);
 router.post("/refresh-token", tokenLimiter, refreshToken);
 
