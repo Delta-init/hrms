@@ -410,6 +410,23 @@ export const rejectProcurementRequest = asyncRoute(async (req, res) => {
   sendSuccess(res, "Procurement rejected", record);
 });
 
+/**
+ * How an approved request stands in finance now (2026-12-10): cancelled or not,
+ * why, and how far the vendor's refund has come. Finance sends the whole state.
+ */
+export const recordProcurementFinanceState = asyncRoute(async (req, res) => {
+  const organizationId = String(req.query.organizationId ?? req.body?.organizationId);
+  const record = await procurementService.recordFinanceState(organizationId, String(req.params.id), {
+    cancelled: req.body?.cancelled === true,
+    reason: req.body?.reason ?? null,
+    cancelledOn: req.body?.cancelledOn ?? null,
+    expenseNumber: req.body?.expenseNumber ?? null,
+    refundStatus: req.body?.refundStatus ?? null,
+    round: typeof req.body?.round === "number" ? req.body.round : null,
+  });
+  sendSuccess(res, "Procurement state recorded", record);
+});
+
 // ── Salary advances ──────────────────────────────────────────────────────────
 
 const salaryAdvanceService = new SalaryAdvanceService();

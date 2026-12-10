@@ -110,6 +110,28 @@ const procurementSchema = new Schema<IProcurement>(
      */
     resubmitCount: { type: Number, default: 0, min: 0 },
 
+    /**
+     * Cancelled from finance after it was approved (2026-12-10).
+     *
+     * Finance voided the request's expense before paying it, or cancelled the
+     * purchase after paying it — either way nothing is being bought, and the
+     * request used to go on saying "approved" here. Finance sends how it stands
+     * (integration route `finance-state`); the status becomes `cancelled`, what
+     * it was is kept so an undone cancellation puts it back, and
+     * `financeRefundStatus` follows the vendor's money on its way back.
+     */
+    cancelledAt: { type: Date, default: null },
+    cancelledBy: { type: String, enum: ["finance", null], default: null },
+    cancelReason: { type: String, trim: true, maxlength: 500, default: "" },
+    statusBeforeCancel: { type: String, enum: ["approved", "ordered", "received", null], default: null },
+    financeRefundStatus: {
+      type: String,
+      enum: ["none", "refund_pending", "partially_refunded", "fully_refunded", "closed_with_deduction"],
+      default: "none",
+    },
+    /** The finance expense it was cancelled on, for anyone chasing later. */
+    financeExpenseRef: { type: String, trim: true, maxlength: 60, default: "" },
+
     notes: { type: String, trim: true, maxlength: 500 },
 
     // A quote, a spec sheet, a photo of the broken thing — whatever backs the

@@ -1569,6 +1569,18 @@ export const PROCUREMENT_STATUS_LABELS: Record<ProcurementStatus, string> = {
   cancelled: "Cancelled",
 };
 
+/** How far the money has come back on a purchase finance cancelled after paying it. */
+export type ProcurementRefundStatus = "none" | "refund_pending" | "partially_refunded" | "fully_refunded" | "closed_with_deduction";
+
+/** "none" has no label: nothing was paid, so nothing is coming back. */
+export const PROCUREMENT_REFUND_LABELS: Record<ProcurementRefundStatus, string> = {
+  none: "",
+  refund_pending: "Refund pending",
+  partially_refunded: "Partly refunded",
+  fully_refunded: "Refunded",
+  closed_with_deduction: "Closed with deduction",
+};
+
 export interface Procurement {
   _id: string;
   /** `existing` is already bought; `new` is a request awaiting approval. Both are approved by another member first (2026-10-23). */
@@ -1599,6 +1611,12 @@ export interface Procurement {
   receivedAt?: string | null;
   receivedQuantity?: number | null;
   resubmitCount: number;
+  /** Cancelled from finance after it was approved (2026-12-10): when, why, and how far the vendor's refund has come. */
+  cancelledAt?: string | null;
+  cancelledBy?: "finance" | null;
+  cancelReason?: string;
+  financeRefundStatus?: ProcurementRefundStatus;
+  financeExpenseRef?: string;
   notes?: string;
   /** A quote, spec sheet or photo backing the request up. */
   reportFileName?: string;

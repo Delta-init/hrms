@@ -1403,6 +1403,9 @@ export type ProcurementKind = "existing" | "new";
 export type ProcurementStatus =
   | "requested" | "hr_approved" | "approved" | "rejected" | "ordered" | "received" | "cancelled";
 
+/** How far the money has come back on a purchase finance cancelled after paying it. */
+export type ProcurementRefundStatus = "none" | "refund_pending" | "partially_refunded" | "fully_refunded" | "closed_with_deduction";
+
 export interface IProcurement extends Document {
   _id: Types.ObjectId;
   organization?: Types.ObjectId | IOrganization | null;
@@ -1437,6 +1440,13 @@ export interface IProcurement extends Document {
   receivedQuantity?: number | null;
   receivedBy?: Types.ObjectId | IUser | null;
   resubmitCount: number;
+  /** Cancelled from finance after it was approved (2026-12-10): when, why, what it was before, and its refund. */
+  cancelledAt?: Date | null;
+  cancelledBy?: "finance" | null;
+  cancelReason?: string;
+  statusBeforeCancel?: "approved" | "ordered" | "received" | null;
+  financeRefundStatus?: ProcurementRefundStatus;
+  financeExpenseRef?: string;
   notes?: string;
   /** A quote, spec sheet or photo backing the request up. */
   reportKey?: string;

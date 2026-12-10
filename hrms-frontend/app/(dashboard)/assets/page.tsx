@@ -27,7 +27,7 @@ import { Pagination } from "@/components/shared/Pagination";
 import { AssetHolderFilter, type HolderKey } from "@/components/assets/AssetHolderFilter";
 import { getInitials, cn } from "@/lib/utils";
 import {
-  assetCategoryLabel, ASSET_CONDITION_LABELS, ASSET_STATUS_LABELS, PROCUREMENT_STATUS_LABELS, PROCUREMENT_KIND_LABELS,
+  assetCategoryLabel, ASSET_CONDITION_LABELS, ASSET_STATUS_LABELS, PROCUREMENT_STATUS_LABELS, PROCUREMENT_REFUND_LABELS, PROCUREMENT_KIND_LABELS,
   type Asset, type AssetStatus, type Procurement, type ProcurementStatus,
 } from "@/types";
 
@@ -564,6 +564,14 @@ export default function AssetsPage() {
                           <span className={cn("inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium", procurementStatusStyles[p.status])}>
                             {PROCUREMENT_STATUS_LABELS[p.status]}
                           </span>
+                          {/* Cancelled from finance after it was approved (2026-12-10): why, and the vendor's refund. */}
+                          {p.status === "cancelled" && p.cancelledBy === "finance" && (
+                            <p className="mt-1 max-w-[14rem] text-xs text-muted-foreground" title={p.cancelReason || undefined}>
+                              By finance{p.financeExpenseRef ? ` · ${p.financeExpenseRef}` : ""}
+                              {p.financeRefundStatus && PROCUREMENT_REFUND_LABELS[p.financeRefundStatus] ? ` · ${PROCUREMENT_REFUND_LABELS[p.financeRefundStatus]}` : ""}
+                              {p.cancelReason && <span className="line-clamp-2 block">{p.cancelReason}</span>}
+                            </p>
+                          )}
                         </td>
                         <td className="px-4 py-3">
                           <div className="flex justify-end gap-1">
@@ -595,7 +603,7 @@ export default function AssetsPage() {
                                 <Undo2 className="h-3.5 w-3.5" />Revise
                               </Button>
                             )}
-                            {canEditProcurement && p.status !== "rejected" && (
+                            {canEditProcurement && p.status !== "rejected" && !(p.status === "cancelled" && p.cancelledBy === "finance") && (
                               <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => { setSelectedProc(p); setProcDialogOpen(true); }}>
                                 <Pencil className="h-3.5 w-3.5" />
                               </Button>
