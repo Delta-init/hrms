@@ -50,6 +50,9 @@ function shape<T extends { reportKey?: string | null }>(doc: T | null) {
  * Which procurement finance asks for (2026-10-23): its queue (hr_approved, the default — what HR has passed on and
  * waits on the money decision), or its full record — one status, or all — both kinds, newest first.
  */
+/** How far the vendor's money has come back, as finance says it (2026-12-10). */
+const FINANCE_REFUND_STATES = ["none", "refund_pending", "partially_refunded", "fully_refunded", "closed_with_deduction"] as const;
+
 export const FINANCE_PROCUREMENT_STATUSES = ["hr_approved", "requested", "approved", "rejected", "ordered", "received", "cancelled", "all"] as const;
 export type FinanceProcurementStatus = (typeof FINANCE_PROCUREMENT_STATUSES)[number];
 
@@ -350,6 +353,13 @@ export class ProcurementService {
         { statusCode: 409 }
       );
     }
+    // Cancelled from finance (2026-12-10): it comes back from there too — an edit here would buy what finance cancelled.
+    if (record.status === "cancelled" && record.cancelledBy === "finance") {
+      throw Object.assign(
+        new Error("Finance cancelled this purchase — it can only be changed from finance"),
+        { statusCode: 409 }
+      );
+    }
     // The approval states are reached by deciding, never by editing (2026-10-23): a record waiting for HR stays
     // waiting, and nothing is edited into or out of approval. A bought record waiting keeps what it will become.
     const patch: Record<string, unknown> = { ...input };
@@ -538,6 +548,105 @@ export class ProcurementService {
     );
 
     return shape(await Procurement.findById(record._id).populate(POP).lean());
+  }
+
+  /**
+   * How an approved request stands in finance now (2026-12-10).
+   *
+   * Finance sends the whole state each time something changes on the request's
+   * expense: cancelled (the expense voided before payment, or the purchase
+   * cancelled after it) or not, why, and how far the refund has come. So the
+   * same answer twice changes nothing, and a call that was lost is made good by
+   * the next one.
+   *
+   * Cancelled: the request leaves `approved` / `ordered` / `received` for
+   * `cancelled` — out of the stock ledger with it — and remembers what it was.
+   * Not cancelled: one finance had cancelled goes back to what it was; any
+   * other request is left alone.
+   */
+  async recordFinanceState(
+    organization: string,
+    id: string,
+    input: {
+      cancelled: boolean;
+      reason?: string | null;
+      cancelledOn?: string | null;
+      expenseNumber?: string | null;
+      refundStatus?: string | null;
+      round?: number | null;
+    }
+  ) {
+    const record = await Procurement.findOne({ _id: id, organization });
+    if (!record) throw Object.assign(new Error("Procurement not found"), { statusCode: 404 });
+    // An expense from an earlier try of the request says nothing about this one.
+    if (input.round != null && Number(input.round) !== (record.resubmitCount ?? 0)) {
+      throw Object.assign(new Error("That is an earlier round of this request"), { statusCode: 409 });
+    }
+
+    const refund = (FINANCE_REFUND_STATES as readonly string[]).includes(String(input.refundStatus))
+      ? (input.refundStatus as (typeof FINANCE_REFUND_STATES)[number])
+      : "none";
+    const byFinance = record.status === "cancelled" && record.cancelledBy === "finance";
+    const reason = String(input.reason ?? "").trim().slice(0, 500);
+    const expenseRef = String(input.expenseNumber ?? "").trim().slice(0, 60);
+
+    if (input.cancelled) {
+      if (byFinance) {
+        // Already cancelled: only the reason and the refund's progress move.
+        await Procurement.updateOne({ _id: record._id }, {
+          $set: { cancelReason: reason || record.cancelReason || "", financeRefundStatus: refund, financeExpenseRef: expenseRef || record.financeExpenseRef || "" },
+        });
+      } else if (record.status === "approved" || record.status === "ordered" || record.status === "received") {
+        const on = input.cancelledOn ? new Date(input.cancelledOn) : new Date();
+        await Procurement.updateOne({ _id: record._id, status: record.status }, {
+          $set: {
+            status: "cancelled",
+            statusBeforeCancel: record.status,
+            cancelledAt: Number.isNaN(on.getTime()) ? new Date() : on,
+            cancelledBy: "finance",
+            cancelReason: reason,
+            financeRefundStatus: refund,
+            financeExpenseRef: expenseRef,
+          },
+        });
+        if (record.dgoRedemption) {
+          console.warn(`procurement: ${record._id} buys a DGO reward and was cancelled by finance — its redemption is left as it is, for HR to settle`);
+        }
+        // Saved first, announced after — the post never decides it (see recordFinanceDecision).
+        this.announceFinanceCancellation(record as never, reason, refund).catch((err) =>
+          console.error(`procurement: could not announce finance's cancellation of ${record._id}:`, err instanceof Error ? err.message : err)
+        );
+      } else {
+        throw Object.assign(new Error("Only a request finance has approved can be cancelled from finance"), { statusCode: 409 });
+      }
+    } else if (byFinance) {
+      await Procurement.updateOne({ _id: record._id, status: "cancelled" }, {
+        $set: {
+          status: record.statusBeforeCancel || "approved",
+          statusBeforeCancel: null,
+          cancelledAt: null,
+          cancelledBy: null,
+          cancelReason: "",
+          financeRefundStatus: "none",
+        },
+      });
+      this.tellApprovers(record as never, "is approved again — finance undid its cancellation", null).catch(() => undefined);
+    }
+
+    return shape(await Procurement.findById(record._id).populate(POP).lean());
+  }
+
+  /** Who hears that finance cancelled an approved purchase: whoever asked, and procurement's approvers. */
+  private async announceFinanceCancellation(
+    record: { _id: unknown; item: string; quantity?: number; requestedBy?: unknown; status: string },
+    reason: string,
+    refund: string
+  ) {
+    const headline = refund === "none"
+      ? "was cancelled by finance before it was paid"
+      : "was cancelled by finance after it was paid — the vendor's refund is being followed there";
+    await this.tellRequester(record, headline, reason || null);
+    await this.tellApprovers(record, headline, reason || null);
   }
 
   /** Who hears what finance decided — everything `recordFinanceDecision` no longer waits for. */

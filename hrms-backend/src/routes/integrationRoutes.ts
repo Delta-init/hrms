@@ -5,7 +5,7 @@ import {
   listHandoverBatches, getHandoverBatch, claimHandoverBatch,
   listFinanceAdjustments, applyFinanceAdjustments, removeFinanceAdjustment,
   approveHandoverBatch, unapproveHandoverBatch, returnHandoverBatch, recordPayment, reversePayment,
-  listProcurementRequests, approveProcurementRequest, rejectProcurementRequest,
+  listProcurementRequests, approveProcurementRequest, rejectProcurementRequest, recordProcurementFinanceState,
   listSalaryAdvances, approveSalaryAdvance, rejectSalaryAdvance,
   listOneTimePayments, markOneTimePaymentPaid, rejectOneTimePayment,
   listReimbursements, approveReimbursement, rejectReimbursement,
@@ -63,6 +63,8 @@ router.post("/payroll/batches/:month/payments/:paymentId/reverse", serviceOrgSco
 router.get("/procurement/requests", serviceOrgScope, listProcurementRequests);
 router.post("/procurement/requests/:id/approve", serviceOrgScope, approveProcurementRequest);
 router.post("/procurement/requests/:id/reject", serviceOrgScope, rejectProcurementRequest);
+// How an approved request stands in finance (2026-12-10): cancelled or not, and its refund.
+router.post("/procurement/requests/:id/finance-state", serviceOrgScope, recordProcurementFinanceState);
 // Salary advances HR has approved; finance pays them out or refuses them.
 router.get("/advances/requests", serviceOrgScope, listSalaryAdvances);
 router.post("/advances/requests/:id/approve", serviceOrgScope, approveSalaryAdvance);
