@@ -177,6 +177,9 @@ function LoginFormInner() {
               </button>
             </div>
             {errors.password && <p className="text-xs text-destructive">{errors.password.message}</p>}
+            <div className="text-right">
+              <Link href="/forgot-password" className="text-xs font-medium text-primary hover:underline">Forgot password?</Link>
+            </div>
           </div>
 
           {/* Submit */}
