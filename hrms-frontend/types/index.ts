@@ -60,6 +60,8 @@ export const HRMS_MODULES = [
   "organizations",
   // Switching organisation with this role's own permissions (2026-12-09).
   "orgSwitch",
+  // The email log and the activity log (2026-12-10).
+  "logs",
   "users",
   "roles",
   // DGO Points. Employees need none of these for their own points; these are
@@ -111,6 +113,7 @@ export const MODULE_LABELS: Record<HrmsModule, string> = {
   performance: "Performance",
   organizations: "Organizations",
   orgSwitch: "Switch organisation (tick View)",
+  logs: "Logs (emails & activity)",
   users: "Users",
   roles: "Roles & Permissions",
   dgoApprovals: "DGO Points · Approvals",
@@ -3971,3 +3974,14 @@ export interface EmployeeLeaveBalances {
   balances: LeaveBalance[];
   history: Array<{ type: string; month: number | null; at: string; byName?: string; from: number; to: number; delta: number; reason: string }>;
 }
+
+// ─── Logs (2026-12-10) ───────────────────────────────────────────────────────
+export interface EmailLogRow {
+  _id: string; to: string[]; subject: string; status: "sent" | "failed" | "not_sent"; reason?: string;
+  from?: string; text?: string; private?: boolean; attachments?: string[]; createdAt: string;
+}
+export interface ActivityLogRow {
+  _id: string; user?: { _id: string; name: string } | null; email?: string; method: string; path: string;
+  area: string; action: string; recordId?: string; status: number; ok: boolean; ip?: string; device?: string; createdAt: string;
+}
+export interface ViewAsLogRow { _id: string; action: string; actorName: string; targetName?: string | null; detail?: string; createdAt: string }

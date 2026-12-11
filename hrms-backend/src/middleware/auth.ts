@@ -69,6 +69,8 @@ export const authenticate = async (
       orgId = headerOrg;
     }
 
+    // The activity log reads it once the response has gone, outside this request's org context.
+    (req as AuthenticatedRequest & { activityOrg?: string | null }).activityOrg = orgId;
     runWithOrg({ orgId, isSuperAdmin: superAdmin }, () => next());
   } catch (error: unknown) {
     if (error instanceof Error) {

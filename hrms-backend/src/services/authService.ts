@@ -266,6 +266,7 @@ export class AuthService {
       to: user.email,
       organization: user.organization ? String(user.organization) : null,
       subject: "Reset your Delta HRMS password",
+      private: true,
       html: `<div style="font-family:system-ui,Segoe UI,Arial,sans-serif;max-width:520px;margin:auto;color:#222">` +
         `<h2 style="color:#4f46e5;margin:0 0 8px">Reset your password</h2>` +
         `<p>Hi ${name}, someone asked to reset the password for your Delta HRMS account.</p>` +

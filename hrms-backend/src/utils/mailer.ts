@@ -2,6 +2,7 @@ import nodemailer, { type Transporter } from "nodemailer";
 import { env } from "../config/env.js";
 import { Organization } from "../models/Organization.js";
 import { getOrgId } from "./orgContext.js";
+import { EmailLog } from "../models/EmailLog.js";
 
 /**
  * Outgoing mail.
@@ -92,13 +93,30 @@ export interface MailInput {
    * an interview into Outlook or Google without integrating with either.
    */
   attachments?: Array<{ filename: string; content: string | Buffer; contentType?: string }>;
+  /** Don't keep the text in the email log — it holds something live, like a password reset link (2026-12-10). */
+  private?: boolean;
+}
+
+const plain = (html: string) => html.replace(/<style[\s\S]*?<\/style>/gi, "").replace(/<br\s*\/?>/gi, "\n").replace(/<\/(p|div|tr|h\d|li)>/gi, "\n")
+  .replace(/<[^>]+>/g, "").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&#39;/g, "'").replace(/&quot;/g, '"')
+  .replace(/\n{3,}/g, "\n\n").trim();
+
+/** Write one line to the email log. Never throws, never holds up the mail (2026-12-10). */
+function logEmail(input: MailInput, org: unknown, to: string[], status: "sent" | "failed" | "not_sent", extra: { reason?: string; from?: string; messageId?: string } = {}) {
+  void EmailLog.create({
+    organization: org ?? null, to, subject: input.subject, status, reason: (extra.reason ?? "").slice(0, 500),
+    from: extra.from ?? "", messageId: extra.messageId ?? "", private: !!input.private,
+    text: input.private ? "" : (input.text?.trim() || plain(input.html ?? "")).slice(0, 20000),
+    attachments: (input.attachments ?? []).map((a) => a.filename),
+  }).catch((e) => console.error("✉️  email log failed:", e instanceof Error ? e.message : e));
 }
 
 /**
  * Send an email. With no SMTP configured this is a no-op that logs the intended
  * recipients, so every caller is safe to run before credentials exist.
  */
-export async function sendMail({ to, subject, html, text, organization, attachments }: MailInput): Promise<boolean> {
+export async function sendMail(input: MailInput): Promise<boolean> {
+  const { to, subject, html, text, organization, attachments } = input;
   const recipients = Array.isArray(to) ? to.filter(Boolean) : [to].filter(Boolean);
   if (recipients.length === 0) return false;
 
@@ -115,15 +133,18 @@ export async function sendMail({ to, subject, html, text, organization, attachme
       console.warn("✉️  No SMTP configured — emails are logged, not sent. Set it per organization in Settings, or SMTP_HOST/USER/PASS in the environment.");
     }
     console.log(`✉️  [dry-run] would email ${recipients.join(", ")} — "${subject}"${attachments?.length ? ` (+${attachments.length} attachment)` : ""}`);
+    logEmail(input, scopedOrg, recipients, "not_sent", { reason: "Email isn't set up for this organisation" });
     return false;
   }
 
   try {
-    await transportFor(cfg).sendMail({ from: cfg.from, to: recipients.join(", "), subject, html, text, attachments });
+    const info = await transportFor(cfg).sendMail({ from: cfg.from, to: recipients.join(", "), subject, html, text, attachments });
     console.log(`✉️  sent "${subject}" to ${recipients.length} recipient(s)`);
+    logEmail(input, scopedOrg, recipients, "sent", { from: cfg.from, messageId: info?.messageId });
     return true;
   } catch (err) {
     console.error(`✉️  failed to send "${subject}":`, err instanceof Error ? err.message : err);
+    logEmail(input, scopedOrg, recipients, "failed", { reason: err instanceof Error ? err.message : String(err), from: cfg.from });
     return false;
   }
 }
@@ -150,17 +171,22 @@ export async function sendMailDetailed(input: DetailedMailInput): Promise<{ sent
     try { scopedOrg = getOrgId(); } catch { scopedOrg = null; }
   }
   const cfg = (await orgConfig(scopedOrg)) ?? envConfig();
-  if (!cfg) return { sent: false, reason: "Email isn't set up for this organisation — add SMTP in Settings" };
+  if (!cfg) {
+    logEmail(input, scopedOrg, recipients, "not_sent", { reason: "Email isn't set up for this organisation" });
+    return { sent: false, reason: "Email isn't set up for this organisation — add SMTP in Settings" };
+  }
   try {
     const info = await transportFor(cfg).sendMail({
       from: cfg.from, to: recipients.join(", "), subject: input.subject, html: input.html, text: input.text,
       attachments: input.attachments, replyTo: input.replyTo, messageId: input.messageId,
     });
     console.log(`✉️  sent "${input.subject}" to ${recipients.length} recipient(s)`);
+    logEmail(input, scopedOrg, recipients, "sent", { from: cfg.from, messageId: info.messageId });
     return { sent: true, from: cfg.from, messageId: info.messageId };
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     console.error(`✉️  failed to send "${input.subject}":`, reason);
+    logEmail(input, scopedOrg, recipients, "failed", { reason, from: cfg.from });
     return { sent: false, reason: `The email could not be sent: ${reason}` };
   }
 }
