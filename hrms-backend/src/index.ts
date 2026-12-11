@@ -6,6 +6,7 @@ import morgan from "morgan";
 import { connectDB } from "./config/database.js";
 import { env } from "./config/env.js";
 import routes from "./routes/index.js";
+import { activityLog } from "./middleware/activityLog.js";
 import { errorHandler, notFound } from "./middleware/errorHandler.js";
 import { sanitizeQuery } from "./middleware/sanitizeQuery.js";
 import { startBirthdayCron } from "./jobs/birthdayJob.js";
@@ -91,6 +92,8 @@ if (env.NODE_ENV === "development") {
 }
 
 // ─── API Routes ───────────────────────────────────────────────────────────────
+// Every change and sign-in into the activity log (2026-12-10).
+app.use("/api/v1", activityLog);
 app.use("/api/v1", routes);
 
 // ─── 404 & Error Handlers ─────────────────────────────────────────────────────

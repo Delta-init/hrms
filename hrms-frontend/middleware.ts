@@ -28,6 +28,7 @@ export const config = {
     "/salary-increments/:path*",
     "/organizations/:path*",
     "/users/:path*",
+    "/logs/:path*",
     "/roles/:path*",
     "/settings/:path*",
     // The join link in meeting emails — a signed-out click lands on sign-in

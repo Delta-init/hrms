@@ -90,6 +90,8 @@ export const HRMS_MODULES = [
   // organisation with this role's own permissions — none of the Super Admin's. New, so no role carries it until
   // it is ticked on Roles & Permissions.
   "orgSwitch",
+  // The email log and the activity log (2026-12-10). view reads both. New, so no role carries it until ticked.
+  "logs",
   "users",
   "roles",
   "settings",
