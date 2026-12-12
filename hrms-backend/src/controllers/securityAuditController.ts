@@ -5,6 +5,7 @@ import { sendSuccess } from "../utils/response.js";
 import { putObject, attachmentKey } from "../services/uploadService.js";
 import { extFromMime } from "../middleware/upload.js";
 import { getOrgId } from "../utils/orgContext.js";
+import { hasPermission } from "../middleware/permissions.js";
 
 /* Monthly security audits (2026-12-12). */
 const service = new SecurityAuditService();
@@ -45,3 +46,15 @@ export const removeAuditFile = wrap("Removed", (req) => service.removeFile("audi
 export const addRoundFiles = wrap("Attached", async (req) => service.addFiles("round", id(req), await stored(req), req.user!.userId));
 export const removeRoundFile = wrap("Removed", (req) => service.removeFile("round", id(req), String(req.query.key ?? ""), req.user!.userId));
 export const compareRound = wrap("Compared", (req) => service.compare(id(req)));
+
+/* Remote / on-site parts (2026-12-12). */
+export const recordOnsite = wrap("On-site check saved", async (req) => {
+  const b = body(req);
+  let checks: unknown = b.checks;
+  if (typeof checks === "string") { try { checks = JSON.parse(checks); } catch { checks = []; } }
+  const photos = await stored(req);
+  return service.recordOnsite(id(req), { checks: (checks ?? []) as never, notes: typeof b.notes === "string" ? b.notes : "" }, photos, req.user!.userId, hasPermission(req.user?.role, "securityAudits", "edit"));
+});
+export const setCheckers = wrap("On-site checkers saved", (req) => service.setCheckers(id(req), (body(req).onsiteCheckers ?? []) as never));
+export const myOnsite = wrap("My on-site checks", (req) => service.myOnsite(req.user!.userId));
+export const scanAudit = wrap("Report read", (req) => service.scan(id(req), body(req).report, String(body(req).fileName ?? ""), req.user!.userId));

@@ -2,7 +2,7 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "@/lib/toast";
 import api from "@/lib/axios";
-import type { ApiResponse, AuditCheckResult, SecurityAuditCompare, SecurityAuditRound, SecurityAuditRow } from "@/types";
+import type { ApiResponse, AuditCheckResult, AuditPart, MyOnsiteRound, SecurityAuditCompare, SecurityAuditRound, SecurityAuditRow } from "@/types";
 
 /* Monthly security audits (2026-12-12). */
 
@@ -30,13 +30,13 @@ function useAct<V>(fn: (v: V) => Promise<unknown>, ok: string, failed: string) {
     onError: (e) => toast.error(errMsg(e, failed)),
   });
 }
-export interface PlanInput { startDate: string; minutesPerMachine: number; perDay: number; slots: string[]; holidays: string[]; auditors: string[] }
+export interface PlanInput { startDate: string; minutesPerMachine: number; perDay: number; slots: string[]; holidays: string[]; auditors: string[]; onsiteCheckers?: Array<{ office: string; user: string }> }
 export const usePlanRound = () =>
   useAct((v: PlanInput) => api.post<ApiResponse<{ round: SecurityAuditRound }>>("/security-audits/rounds", v).then((r) => r.data.data!), "Month planned", "Couldn't plan the month");
 export const useDeleteRound = () => useAct((id: string) => api.delete(`/security-audits/rounds/${id}`), "Plan deleted", "Couldn't delete the plan");
 export const useRecordAudit = () =>
-  useAct((v: { id: string; checks: Array<{ key: string; result: AuditCheckResult; note?: string }>; notes?: string }) =>
-    api.patch(`/security-audits/audits/${v.id}/record`, { checks: v.checks, notes: v.notes }), "Audit saved", "Couldn't save the audit");
+  useAct((v: { id: string; part?: AuditPart | "all"; checks: Array<{ key: string; result: AuditCheckResult; note?: string }>; notes?: string }) =>
+    api.patch(`/security-audits/audits/${v.id}/record`, { part: v.part, checks: v.checks, notes: v.notes }), "Audit saved", "Couldn't save the audit");
 export const useMissAudit = () => useAct((v: { id: string; why: string }) => api.patch(`/security-audits/audits/${v.id}/miss`, { why: v.why }), "Rebooked into the next free slot", "Couldn't rebook");
 export const useMoveAudit = () =>
   useAct((v: { id: string; date: string; time: string; why?: string }) => api.patch(`/security-audits/audits/${v.id}/move`, v), "Moved", "Couldn't move it");
@@ -55,3 +55,19 @@ export const useAttachAuditFiles = () =>
   }, "Attached", "Couldn't attach the file");
 export const useRemoveAuditFile = () =>
   useAct((v: { kind: "audit" | "round"; id: string; key: string }) => api.delete(base(v.kind, v.id), { params: { key: v.key } }), "File removed", "Couldn't remove the file");
+
+/* Remote / on-site parts (2026-12-12). */
+export const useMyOnsite = () => useQuery({ queryKey: [...KEY, "my-onsite"], queryFn: () => get<MyOnsiteRound[]>("/security-audits/my-onsite") });
+export const useRecordOnsite = () =>
+  useAct((v: { id: string; checks: Array<{ key: string; result: AuditCheckResult; note?: string }>; notes?: string; photos: File[] }) => {
+    const form = new FormData();
+    form.append("checks", JSON.stringify(v.checks));
+    form.append("notes", v.notes ?? "");
+    v.photos.forEach((f) => form.append("files", f));
+    return api.post(`/security-audits/audits/${v.id}/onsite`, form, { headers: { "Content-Type": "multipart/form-data" } });
+  }, "On-site check saved", "Couldn't save the on-site check");
+export const useSetCheckers = () =>
+  useAct((v: { roundId: string; onsiteCheckers: Array<{ office: string; user: string }> }) => api.put(`/security-audits/rounds/${v.roundId}/checkers`, { onsiteCheckers: v.onsiteCheckers }), "On-site checkers saved", "Couldn't save the checkers");
+export const useScanAudit = () =>
+  useAct((v: { id: string; report: unknown; fileName: string }) =>
+    api.post<ApiResponse<SecurityAuditRow>>(`/security-audits/audits/${v.id}/scan`, { report: v.report, fileName: v.fileName }).then((r) => r.data.data!), "Report read — check the suggestions", "Couldn't read the report");
