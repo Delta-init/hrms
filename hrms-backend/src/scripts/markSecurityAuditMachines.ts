@@ -5,7 +5,7 @@
  * the same way as the audit timetable:
  *   - Mac / MacBook / iMac → os "mac", not ticked
  *   - Chromebook           → os "chromeos", not ticked
- *   - chargers             → left alone
+ *   - chargers, keyboards, mice → left alone (a laptop listed "+ Charger" is still a laptop)
  *   - every other computer → os "windows", ticked
  * Retired assets are left alone. Only assets not yet ticked change.
  *
@@ -27,7 +27,10 @@ const plan: Array<{ a: any; os: string; tick: boolean }> = [];
 for (const a of assets) {
   const text = `${a.category ?? ""} ${a.name ?? ""}`;
   if (!(a.category === "laptop" || a.category === "mini_pc" || COMPUTER.test(text))) continue;
-  if (/charger/i.test(text)) continue;
+  // A charger on its own is left out; a laptop listed "+ Charger" is still a laptop (2026-12-12: 7 were skipped).
+  if (a.category === "charger" || (/\bcharger\b/i.test(a.name ?? "") && !/\+\s*charger/i.test(a.name ?? ""))) continue;
+  // Peripherals filed under a computer category (a keyboard under mini_pc).
+  if (/\b(keyboard|mouse|headphones?|webcam)\b/i.test(a.name ?? "")) continue;
   const os = /\b(mac|macbook|imac)\b/i.test(text) ? "mac" : /chromebook/i.test(text) ? "chromeos" : "windows";
   plan.push({ a, os, tick: os === "windows" });
 }
