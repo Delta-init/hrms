@@ -4,7 +4,8 @@ import { Employee } from "../models/Employee.js";
 import { Department } from "../models/Department.js";
 import { User } from "../models/User.js";
 import { Organization } from "../models/Organization.js";
-import { SecurityAudit, SecurityAuditRound, AUDIT_CHECKS, CHECK_KEYS } from "../models/SecurityAudit.js";
+import { SecurityAudit, SecurityAuditRound, AUDIT_CHECKS, CHECK_KEYS, MAX_FILES } from "../models/SecurityAudit.js";
+import { publicUrl } from "./uploadService.js";
 import { scoped, getOrgId, runWithOrg } from "../utils/orgContext.js";
 import { todayInTz, zonedTimeToUtc } from "../utils/schedule.js";
 import { notify } from "./notificationService.js";
@@ -30,6 +31,13 @@ const tzOf = async () => {
 };
 const nameOf = async (userId: string) => (await User.findById(userId).select("name").lean<{ name?: string } | null>())?.name ?? "";
 const tagSort = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
+
+type FileRow = { key: string; name?: string; at?: Date; byName?: string; removedAt?: Date | null; removedByName?: string };
+/** Files as the screens want them: a link for each one still attached; removed ones named, no link. */
+export const withUrls = <T extends { files?: FileRow[] }>(doc: T): T => ({
+  ...doc,
+  files: (doc.files ?? []).map((f) => ({ name: f.name, at: f.at, byName: f.byName, removedAt: f.removedAt ?? null, removedByName: f.removedByName ?? "", key: f.key, url: f.removedAt ? "" : publicUrl(f.key) })),
+});
 
 export interface PlanInput { startDate: string; minutesPerMachine?: number; perDay?: number; slots?: string[]; holidays?: string[]; auditors?: string[] }
 
@@ -90,7 +98,7 @@ export class SecurityAuditService {
     const round = await SecurityAuditRound.findOne(scoped({ _id: id })).populate("auditors", "name email").lean();
     if (!round) throw fail("Plan not found", 404);
     const audits = await SecurityAudit.find({ round: round._id }).sort({ date: 1, time: 1 }).lean();
-    return { round, audits };
+    return { round: withUrls(round as any), audits: audits.map((a) => withUrls(a as any)) };
   }
 
   /** What would be planned — the machines ticked and how many days they take. */
@@ -225,7 +233,82 @@ export class SecurityAuditService {
   }
 
   async forAsset(assetId: string) {
-    return SecurityAudit.find(scoped({ asset: assetId })).sort({ date: -1 }).limit(24).lean();
+    return (await SecurityAudit.find(scoped({ asset: assetId })).sort({ date: -1 }).limit(24).lean()).map((a) => withUrls(a as any));
+  }
+
+  /* ── documents ── */
+
+  private async target(kind: "audit" | "round", id: string) {
+    const doc: any = kind === "audit" ? await SecurityAudit.findOne(scoped({ _id: id })) : await SecurityAuditRound.findOne(scoped({ _id: id }));
+    if (!doc) throw fail(kind === "audit" ? "Audit not found" : "Plan not found", 404);
+    return doc;
+  }
+
+  async addFiles(kind: "audit" | "round", id: string, files: Array<{ key: string; name: string }>, actorId: string) {
+    if (!files.length) throw fail("Choose a file to attach");
+    const doc = await this.target(kind, id);
+    const live = doc.files.filter((f: FileRow) => !f.removedAt).length;
+    if (live + files.length > MAX_FILES) throw fail(`At most ${MAX_FILES} files — ${live} already attached`);
+    const byName = await nameOf(actorId);
+    for (const f of files) doc.files.push({ key: f.key, name: (f.name || "Document").slice(0, 150), at: new Date(), byName });
+    await doc.save();
+    return withUrls(doc.toObject());
+  }
+
+  /** Taken off the list, never deleted from storage: who and when stay on record. */
+  async removeFile(kind: "audit" | "round", id: string, key: string, actorId: string) {
+    const doc = await this.target(kind, id);
+    const f = doc.files.find((x: FileRow) => x.key === key && !x.removedAt);
+    if (!f) throw fail("File not found", 404);
+    f.removedAt = new Date(); f.removedByName = await nameOf(actorId);
+    await doc.save();
+    return withUrls(doc.toObject());
+  }
+
+  /* ── this month against the last planned month before it ── */
+
+  async compare(id: string) {
+    const round: any = await SecurityAuditRound.findOne(scoped({ _id: id })).lean();
+    if (!round) throw fail("Plan not found", 404);
+    const prev: any = await SecurityAuditRound.findOne(scoped({ month: { $lt: round.month } })).sort({ month: -1 }).lean();
+    const now: any[] = await SecurityAudit.find({ round: round._id }).lean();
+    const before: any[] = prev ? await SecurityAudit.find({ round: prev._id }).lean() : [];
+    const head = (list: any[]) => {
+      const done = list.filter((a) => a.status === "done");
+      return { total: list.length, done: done.length, passed: done.filter((a) => a.result === "pass").length, issues: done.filter((a) => a.result === "issues").length };
+    };
+    const failed = (a: any) => a.status === "done" ? (a.checks ?? []).filter((c: any) => c.result === "fail").map((c: any) => c.key as string) : [];
+    const perCheck = AUDIT_CHECKS.map((c) => ({
+      key: c.key, label: c.label,
+      now: now.filter((a) => failed(a).includes(c.key)).length,
+      before: before.filter((a) => failed(a).includes(c.key)).length,
+    }));
+    const offices = [...new Set([...now, ...before].map((a) => a.office))].sort();
+    const perOffice = offices.map((office) => ({ office, now: head(now.filter((a) => a.office === office)), before: head(before.filter((a) => a.office === office)) }));
+    const prevByAsset = new Map(before.map((a) => [String(a.asset), a]));
+    const nowAssets = new Set(now.map((a) => String(a.asset)));
+    const line = (a: any, items: string[] = []) => ({ assetTag: a.assetTag, assetName: a.assetName, office: a.office, holderName: a.holderName, items: items.map((k) => AUDIT_CHECKS.find((c) => c.key === k)?.label ?? k) });
+    const newProblems: any[] = [], fixed: any[] = [], stillFailing: any[] = [], newThisMonth: any[] = [];
+    for (const a of now) {
+      const p = prevByAsset.get(String(a.asset));
+      if (!p) { if (prev) newThisMonth.push(line(a)); continue; }
+      if (a.status !== "done" || p.status !== "done") continue;
+      const fNow = failed(a), fBefore = failed(p);
+      if (a.result === "issues" && p.result === "pass") newProblems.push(line(a, fNow));
+      if (a.result === "pass" && p.result === "issues") fixed.push(line(a, fBefore));
+      const both = fNow.filter((k: string) => fBefore.includes(k));
+      if (both.length) stillFailing.push(line(a, both));
+    }
+    return {
+      month: round.month, previousMonth: prev?.month ?? null,
+      headline: { now: head(now), before: prev ? head(before) : null },
+      perCheck, perOffice,
+      machines: {
+        newProblems, fixed, stillFailing, newThisMonth,
+        notAuditedYet: now.filter((a) => a.status !== "done").map((a) => line(a)),
+        goneSinceLastMonth: before.filter((a) => !nowAssets.has(String(a.asset))).map((a) => line(a)),
+      },
+    };
   }
 
   async people() {

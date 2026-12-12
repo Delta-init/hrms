@@ -155,6 +155,7 @@ function AssetAudits({ assetId }: { assetId: string }) {
                 <span>{new Date(`${a.date}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" })} · {a.time}</span>
                 <span className={a.status !== "done" ? "text-muted-foreground" : a.result === "pass" ? "text-emerald-600" : "text-red-600"}>
                   {a.status !== "done" ? "Planned" : a.result === "pass" ? "Passed" : `Issues${open ? ` (${open} open)` : " (all fixed)"}`}
+                  {(a.files ?? []).filter((f) => !f.removedAt).map((f) => <a key={f.key} href={f.url} target="_blank" rel="noreferrer" className="ml-1.5 text-primary" title={f.name}>📎</a>)}
                 </span>
               </div>
             );

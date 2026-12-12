@@ -2,7 +2,7 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "@/lib/toast";
 import api from "@/lib/axios";
-import type { ApiResponse, AuditCheckResult, SecurityAuditRound, SecurityAuditRow } from "@/types";
+import type { ApiResponse, AuditCheckResult, SecurityAuditCompare, SecurityAuditRound, SecurityAuditRow } from "@/types";
 
 /* Monthly security audits (2026-12-12). */
 
@@ -42,3 +42,16 @@ export const useMoveAudit = () =>
   useAct((v: { id: string; date: string; time: string; why?: string }) => api.patch(`/security-audits/audits/${v.id}/move`, v), "Moved", "Couldn't move it");
 export const useFixIssue = () =>
   useAct((v: { id: string; key: string; note: string }) => api.patch(`/security-audits/audits/${v.id}/issues/${v.key}/fix`, { note: v.note }), "Marked fixed", "Couldn't mark it fixed");
+
+/* Documents and the month comparison (2026-12-12). */
+export const useAuditCompare = (roundId: string | null) =>
+  useQuery({ queryKey: [...KEY, "compare", roundId], enabled: !!roundId, queryFn: () => get<SecurityAuditCompare>(`/security-audits/rounds/${roundId}/compare`) });
+const base = (kind: "audit" | "round", id: string) => `/security-audits/${kind === "audit" ? "audits" : "rounds"}/${id}/files`;
+export const useAttachAuditFiles = () =>
+  useAct((v: { kind: "audit" | "round"; id: string; files: File[] }) => {
+    const form = new FormData();
+    v.files.forEach((f) => form.append("files", f));
+    return api.post(base(v.kind, v.id), form, { headers: { "Content-Type": "multipart/form-data" } });
+  }, "Attached", "Couldn't attach the file");
+export const useRemoveAuditFile = () =>
+  useAct((v: { kind: "audit" | "round"; id: string; key: string }) => api.delete(base(v.kind, v.id), { params: { key: v.key } }), "File removed", "Couldn't remove the file");
