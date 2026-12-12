@@ -9,17 +9,20 @@ import mongoose, { Schema } from "mongoose";
 
 /** The checklist, in order. The frontend keeps a copy for the labels. */
 export const AUDIT_CHECKS = [
-  { key: "updates", label: "Windows is up to date" },
-  { key: "antivirus", label: "Antivirus on and up to date" },
-  { key: "firewall", label: "Firewall on" },
-  { key: "screen_lock", label: "Password and screen lock set" },
-  { key: "admin_accounts", label: "No unknown admin accounts" },
-  { key: "software", label: "No unapproved software" },
-  { key: "encryption", label: "Disk encryption (BitLocker) on" },
-  { key: "usb", label: "USB storage policy followed" },
-  { key: "tag_serial", label: "Asset tag and serial match HRMS" },
-  { key: "physical", label: "Physical condition fine" },
+  { key: "updates", part: "remote", label: "Windows is up to date" },
+  { key: "antivirus", part: "remote", label: "Antivirus on and up to date" },
+  { key: "firewall", part: "remote", label: "Firewall on" },
+  { key: "screen_lock", part: "remote", label: "Password and screen lock set" },
+  { key: "admin_accounts", part: "remote", label: "No unknown admin accounts" },
+  { key: "software", part: "remote", label: "No unapproved software" },
+  { key: "encryption", part: "remote", label: "Disk encryption (BitLocker) on" },
+  { key: "usb", part: "remote", label: "USB storage policy followed" },
+  { key: "tag_serial", part: "onsite", label: "Asset tag and serial match HRMS" },
+  { key: "physical", part: "onsite", label: "Physical condition fine" },
 ] as const;
+/** Remote = the auditor over a remote session at the booked time; on site = the office's checker, any day that month (2026-12-12). */
+export type AuditPart = "remote" | "onsite";
+export const PART_KEYS = (part: AuditPart): string[] => AUDIT_CHECKS.filter((c) => c.part === part).map((c) => c.key);
 export const CHECK_KEYS = AUDIT_CHECKS.map((c) => c.key) as unknown as [string, ...string[]];
 
 /** A document attached to an audit or a month (2026-12-12: "upload doc report"). Removing one only marks it. */
@@ -54,6 +57,10 @@ const roundSchema = new Schema(
     morningListFor: { type: String, default: "" },
     /** The month's own report — a signed summary, the IT company's report. */
     files: { type: [fileSchema], default: [] },
+    /** One person per office who does the on-site part (sticker, condition, photo) and switches shared PCs on. */
+    onsiteCheckers: [{ _id: false, office: String, user: { type: Schema.Types.ObjectId, ref: "User" } }],
+    /** The last day the checkers' list went out (the first day, then Mondays). */
+    checkerNoticeFor: { type: String, default: "" },
   },
   { timestamps: true, versionKey: false }
 );
@@ -103,6 +110,22 @@ const auditSchema = new Schema(
     remindedAt: { type: Date, default: null },
     /** The audit's report, screenshots of the antivirus or update screens. */
     files: { type: [fileSchema], default: [] },
+    /** The two parts; the audit is done when both are. */
+    remoteDoneAt: { type: Date, default: null },
+    remoteByName: { type: String, default: "" },
+    onsiteDoneAt: { type: Date, default: null },
+    onsiteByName: { type: String, default: "" },
+    /** What the check script found, as the auditor attached it. */
+    scan: {
+      at: { type: Date, default: null },
+      computerName: { type: String, default: "" },
+      serial: { type: String, default: "" },
+      serialOnRecord: { type: String, default: "" },
+      serialMatches: { type: Boolean, default: null },
+      fileKey: { type: String, default: "" },
+      suggestions: [{ _id: false, key: String, result: String, why: String }],
+      lists: { admins: [String], software: [String] },
+    },
   },
   { timestamps: true, versionKey: false }
 );

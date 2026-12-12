@@ -4,8 +4,9 @@ import { Employee } from "../models/Employee.js";
 import { Department } from "../models/Department.js";
 import { User } from "../models/User.js";
 import { Organization } from "../models/Organization.js";
-import { SecurityAudit, SecurityAuditRound, AUDIT_CHECKS, CHECK_KEYS, MAX_FILES } from "../models/SecurityAudit.js";
-import { publicUrl } from "./uploadService.js";
+import { SecurityAudit, SecurityAuditRound, AUDIT_CHECKS, CHECK_KEYS, MAX_FILES, PART_KEYS, type AuditPart } from "../models/SecurityAudit.js";
+import { publicUrl, putObject, attachmentKey } from "./uploadService.js";
+import { readScan, normSerial } from "./securityScan.js";
 import { scoped, getOrgId, runWithOrg } from "../utils/orgContext.js";
 import { todayInTz, zonedTimeToUtc } from "../utils/schedule.js";
 import { notify } from "./notificationService.js";
@@ -39,7 +40,13 @@ export const withUrls = <T extends { files?: FileRow[] }>(doc: T): T => ({
   files: (doc.files ?? []).map((f) => ({ name: f.name, at: f.at, byName: f.byName, removedAt: f.removedAt ?? null, removedByName: f.removedByName ?? "", key: f.key, url: f.removedAt ? "" : publicUrl(f.key) })),
 });
 
-export interface PlanInput { startDate: string; minutesPerMachine?: number; perDay?: number; slots?: string[]; holidays?: string[]; auditors?: string[] }
+type Checker = { office: string; user: string };
+export interface PlanInput { startDate: string; minutesPerMachine?: number; perDay?: number; slots?: string[]; holidays?: string[]; auditors?: string[]; onsiteCheckers?: Checker[] }
+const cleanCheckers = (list?: Checker[]) => {
+  const byOffice = new Map<string, string>();
+  for (const c of list ?? []) if (c?.office && Types.ObjectId.isValid(c.user)) byOffice.set(String(c.office), String(c.user));
+  return [...byOffice].map(([office, user]) => ({ office, user: new Types.ObjectId(user) }));
+};
 
 type Machine = {
   asset: Types.ObjectId; assetTag: string; assetName: string; kind: "pc" | "laptop"; office: string; location: string;
@@ -95,7 +102,7 @@ export class SecurityAuditService {
   }
 
   async round(id: string) {
-    const round = await SecurityAuditRound.findOne(scoped({ _id: id })).populate("auditors", "name email").lean();
+    const round = await SecurityAuditRound.findOne(scoped({ _id: id })).populate("auditors", "name email").populate("onsiteCheckers.user", "name email").lean();
     if (!round) throw fail("Plan not found", 404);
     const audits = await SecurityAudit.find({ round: round._id }).sort({ date: 1, time: 1 }).lean();
     return { round: withUrls(round as any), audits: audits.map((a) => withUrls(a as any)) };
@@ -128,6 +135,7 @@ export class SecurityAuditService {
     const round = await SecurityAuditRound.create({
       organization: getOrgId(), month, startDate: input.startDate, minutesPerMachine: minutes, perDay, slots, holidays,
       auditors: auditors.length ? auditors : [actorId], createdBy: actorId, createdByName: await nameOf(actorId),
+      onsiteCheckers: cleanCheckers(input.onsiteCheckers),
     });
     const days = workingDays(input.startDate, holidays);
     const rows: Record<string, unknown>[] = [];
@@ -160,33 +168,105 @@ export class SecurityAuditService {
     return a;
   }
 
-  /** The checklist filled in: every item pass, fail or n/a. Any fail makes the result "issues". Can be redone. */
-  async record(id: string, input: { checks: Array<{ key: string; result: string; note?: string }>; notes?: string }, actorId: string) {
+  /**
+   * One part of the checklist filled in — remote (the auditor) or on site (the office's checker) — or "all" for both
+   * at once. Every item of that part pass, fail or n/a; the other part's answers stay. Done once both parts are;
+   * any fail makes the result "issues". A part can be redone.
+   */
+  async record(id: string, input: { part?: AuditPart | "all"; checks: Array<{ key: string; result: string; note?: string }>; notes?: string }, actorId: string) {
     const a = await this.audit(id);
-    const given = new Map((input.checks ?? []).map((c) => [c.key, c]));
-    const missing = AUDIT_CHECKS.filter((c) => !["pass", "fail", "na"].includes(given.get(c.key)?.result ?? ""));
+    const part = input.part ?? "all";
+    if (!["remote", "onsite", "all"].includes(part)) throw fail("Say which part this is");
+    const keys = part === "all" ? [...CHECK_KEYS] : PART_KEYS(part);
+    const given = new Map((input.checks ?? []).filter((c) => keys.includes(c.key)).map((c) => [c.key, c]));
+    const missing = AUDIT_CHECKS.filter((c) => keys.includes(c.key) && !["pass", "fail", "na"].includes(given.get(c.key)?.result ?? ""));
     if (missing.length) throw fail(`Mark every item — still open: ${missing.map((m) => m.label).join(", ")}`);
     const before = new Map(a.checks.map((c: any) => [c.key, c]));
-    a.set("checks", CHECK_KEYS.map((key) => {
-      const g = given.get(key)!; const old: any = before.get(key);
+    a.set("checks", CHECK_KEYS.flatMap((key) => {
+      const old: any = before.get(key);
+      if (!keys.includes(key)) return old ? [old.toObject ? old.toObject() : old] : [];
+      const g = given.get(key)!;
       // A fail that was already fixed and is still a fail keeps its fix; anything else starts clean.
       const keepFix = g.result === "fail" && old?.result === "fail" && old.fixedAt;
-      return { key, result: g.result, note: (g.note ?? "").slice(0, 300), fixedAt: keepFix ? old.fixedAt : null, fixedByName: keepFix ? old.fixedByName : "", fixedNote: keepFix ? old.fixedNote : "" };
+      return [{ key, result: g.result, note: (g.note ?? "").slice(0, 300), fixedAt: keepFix ? old.fixedAt : null, fixedByName: keepFix ? old.fixedByName : "", fixedNote: keepFix ? old.fixedNote : "" }];
     }));
-    a.result = a.checks.some((c: any) => c.result === "fail") ? "issues" : "pass";
-    a.status = "done";
-    a.notes = (input.notes ?? "").slice(0, 1000);
-    a.auditor = new Types.ObjectId(actorId) as never;
-    a.auditorName = await nameOf(actorId);
-    a.doneAt = new Date();
+    const now = new Date(), name = await nameOf(actorId);
+    if (part !== "onsite") {
+      a.remoteDoneAt = now as never; a.remoteByName = name;
+      a.auditor = new Types.ObjectId(actorId) as never; a.auditorName = name;
+      if (input.notes !== undefined) a.notes = (input.notes ?? "").slice(0, 1000);
+    }
+    if (part !== "remote") { a.onsiteDoneAt = now as never; a.onsiteByName = name; }
+    if (part === "onsite" && input.notes?.trim()) a.notes = [a.notes, `On site (${name}): ${input.notes.trim()}`].filter(Boolean).join("\n").slice(0, 1000);
+    const both = !!a.remoteDoneAt && !!a.onsiteDoneAt;
+    const anyFail = a.checks.some((c: any) => c.result === "fail");
+    a.status = both ? "done" : "scheduled";
+    a.result = anyFail ? "issues" : both ? "pass" : "";
+    a.doneAt = both ? (a.doneAt ?? now) as never : null as never;
     await a.save();
-    return a.toObject();
+    return withUrls(a.toObject() as any);
+  }
+
+  /** Whether this person is the named on-site checker for the audit's office in its month. */
+  private async isChecker(a: any, actorId: string) {
+    const round = await SecurityAuditRound.findById(a.round).select("onsiteCheckers").lean<any>();
+    return (round?.onsiteCheckers ?? []).some((c: any) => c.office === a.office && String(c.user) === String(actorId));
+  }
+
+  /** The on-site part with its photo(s). Anyone who can audit may do it; otherwise only the office's named checker. */
+  async recordOnsite(id: string, input: { checks: Array<{ key: string; result: string; note?: string }>; notes?: string }, photos: Array<{ key: string; name: string }>, actorId: string, canEdit: boolean) {
+    const a = await this.audit(id);
+    if (!canEdit && !(await this.isChecker(a, actorId))) throw fail("Only the on-site checker for this office can do this", 403);
+    const live = a.files.filter((f: any) => !f.removedAt).length;
+    if (!photos.length && !live) throw fail("Add a photo of the machine");
+    if (photos.length) await this.addFiles("audit", id, photos, actorId);
+    return this.record(id, { ...input, part: "onsite" }, actorId);
+  }
+
+  /** The office checkers for a month — one person per office. */
+  async setCheckers(roundId: string, list: Checker[]) {
+    const round = await SecurityAuditRound.findOne(scoped({ _id: roundId }));
+    if (!round) throw fail("Plan not found", 404);
+    round.set("onsiteCheckers", cleanCheckers(list));
+    await round.save();
+    return this.round(roundId);
+  }
+
+  /** The on-site list for the person signed in: their offices, the months they're named for that still have work. */
+  async myOnsite(actorId: string) {
+    const rounds = await SecurityAuditRound.find(scoped({ "onsiteCheckers.user": new Types.ObjectId(actorId) })).sort({ month: -1 }).limit(3).lean<any[]>();
+    const out = [];
+    for (const r of rounds) {
+      const offices = r.onsiteCheckers.filter((c: any) => String(c.user) === String(actorId)).map((c: any) => c.office);
+      const audits = await SecurityAudit.find({ round: r._id, office: { $in: offices } }).sort({ office: 1, order: 1 }).lean();
+      out.push({ roundId: r._id, month: r.month, offices, audits: audits.map((a) => withUrls(a as any)) });
+    }
+    return out;
+  }
+
+  /** The check script's report: kept as a file, the serial compared with the asset, the remote checks suggested. */
+  async scan(id: string, report: unknown, fileName: string, actorId: string) {
+    const a = await this.audit(id);
+    const read = readScan(report);
+    const asset = await Asset.findById(a.asset).select("serialNumber").lean<any>();
+    const onRecord = String(asset?.serialNumber ?? "").trim();
+    const key = attachmentKey(getOrgId(), actorId, "security-audit", "json", Date.now());
+    await putObject(key, Buffer.from(JSON.stringify(report, null, 2)), "application/json");
+    await this.addFiles("audit", id, [{ key, name: fileName || `check-${a.assetTag}.json` }], actorId);
+    const fresh = await this.audit(id);
+    fresh.set("scan", {
+      at: new Date(), computerName: read.computerName, serial: read.serial, serialOnRecord: onRecord,
+      serialMatches: read.serial && onRecord ? normSerial(read.serial) === normSerial(onRecord) : null,
+      fileKey: key, suggestions: read.suggestions, lists: { admins: read.admins, software: read.software },
+    });
+    await fresh.save();
+    return withUrls(fresh.toObject() as any);
   }
 
   /** Couldn't be done at its time: rebook it into the first free slot after its day (never before tomorrow), in the plan's own times. */
   async miss(id: string, why: string, actorId: string) {
     const a = await this.audit(id);
-    if (a.status === "done") throw fail("This machine is already audited");
+    if (a.status === "done" || a.remoteDoneAt) throw fail("The remote check of this machine is already done");
     if (!why?.trim()) throw fail("Say why it couldn't be done");
     const round = await SecurityAuditRound.findById(a.round).lean<any>();
     const tz = await tzOf();
@@ -203,7 +283,7 @@ export class SecurityAuditService {
 
   async move(id: string, input: { date: string; time: string; why?: string }, actorId: string) {
     const a = await this.audit(id);
-    if (a.status === "done") throw fail("This machine is already audited");
+    if (a.status === "done" || a.remoteDoneAt) throw fail("The remote check of this machine is already done");
     if (!DATE.test(input.date ?? "") || !TIME.test(input.time ?? "")) throw fail("Pick a date and a time");
     if (await SecurityAudit.exists({ round: a.round, _id: { $ne: a._id }, date: input.date, time: input.time })) throw fail("Another machine already has that time");
     return this.place(a, input.date, input.time, input.why?.trim() || "Moved", actorId, await tzOf());
@@ -223,12 +303,13 @@ export class SecurityAuditService {
     if (c.fixedAt) throw fail("Already marked fixed");
     c.fixedAt = new Date(); c.fixedByName = await nameOf(actorId); c.fixedNote = (note ?? "").slice(0, 300);
     await a.save();
-    return a.toObject();
+    return withUrls(a.toObject() as any);
   }
 
   /** Every failed item not yet fixed, newest first. */
   async openIssues() {
-    return SecurityAudit.find(scoped({ status: "done", checks: { $elemMatch: { result: "fail", fixedAt: null } } }))
+    // Either part may have found it — an open issue doesn't wait for the other part.
+    return SecurityAudit.find(scoped({ checks: { $elemMatch: { result: "fail", fixedAt: null } } }))
       .select("assetTag assetName office department holderName date doneAt auditorName checks round").sort({ doneAt: -1 }).lean();
   }
 
@@ -275,9 +356,9 @@ export class SecurityAuditService {
     const before: any[] = prev ? await SecurityAudit.find({ round: prev._id }).lean() : [];
     const head = (list: any[]) => {
       const done = list.filter((a) => a.status === "done");
-      return { total: list.length, done: done.length, passed: done.filter((a) => a.result === "pass").length, issues: done.filter((a) => a.result === "issues").length };
+      return { total: list.length, done: done.length, passed: done.filter((a) => a.result === "pass").length, issues: list.filter((a) => a.result === "issues").length };
     };
-    const failed = (a: any) => a.status === "done" ? (a.checks ?? []).filter((c: any) => c.result === "fail").map((c: any) => c.key as string) : [];
+    const failed = (a: any) => (a.checks ?? []).filter((c: any) => c.result === "fail").map((c: any) => c.key as string);
     const perCheck = AUDIT_CHECKS.map((c) => ({
       key: c.key, label: c.label,
       now: now.filter((a) => failed(a).includes(c.key)).length,
@@ -292,12 +373,12 @@ export class SecurityAuditService {
     for (const a of now) {
       const p = prevByAsset.get(String(a.asset));
       if (!p) { if (prev) newThisMonth.push(line(a)); continue; }
-      if (a.status !== "done" || p.status !== "done") continue;
       const fNow = failed(a), fBefore = failed(p);
-      if (a.result === "issues" && p.result === "pass") newProblems.push(line(a, fNow));
-      if (a.result === "pass" && p.result === "issues") fixed.push(line(a, fBefore));
       const both = fNow.filter((k: string) => fBefore.includes(k));
       if (both.length) stillFailing.push(line(a, both));
+      if (a.status !== "done" || p.status !== "done") continue;
+      if (a.result === "issues" && p.result === "pass") newProblems.push(line(a, fNow));
+      if (a.result === "pass" && p.result === "issues") fixed.push(line(a, fBefore));
     }
     return {
       month: round.month, previousMonth: prev?.month ?? null,
@@ -337,7 +418,7 @@ export async function runSecurityAuditJob(now = new Date()) {
       if (hhmm >= "08:00") {
         const rounds = await SecurityAuditRound.find({ organization: org._id, morningListFor: { $ne: today } }).lean<any[]>();
         for (const r of rounds) {
-          const due = await SecurityAudit.find({ round: r._id, date: today, status: "scheduled" }).sort({ time: 1 }).select("assetTag time office").lean<any[]>();
+          const due = await SecurityAudit.find({ round: r._id, date: today, status: "scheduled", remoteDoneAt: null }).sort({ time: 1 }).select("assetTag time office").lean<any[]>();
           if (due.length) {
             await notify({
               users: r.auditors, kind: "reminder", organization: org._id, href: "/security-audits",
@@ -350,29 +431,62 @@ export async function runSecurityAuditJob(now = new Date()) {
         }
       }
 
-      // The day before, from 09:00: the person using the machine.
+      // The day before, from 09:00: the person using the machine — or, for a shared one, the office's on-site checker,
+      // who switches it on and accepts the remote session.
       if (hhmm >= "09:00") {
         const tomorrow = addDays(today, 1);
-        const due = await SecurityAudit.find({ organization: org._id, date: tomorrow, status: "scheduled", remindedAt: null, holderUser: { $ne: null } }).lean<any[]>();
+        const due = await SecurityAudit.find({ organization: org._id, date: tomorrow, status: "scheduled", remoteDoneAt: null, remindedAt: null }).lean<any[]>();
         for (const a of due) {
-          const round = await SecurityAuditRound.findById(a.round).select("minutesPerMachine").lean<any>();
+          const round = await SecurityAuditRound.findById(a.round).select("minutesPerMachine onsiteCheckers").lean<any>();
           const mins = round?.minutesPerMachine ?? 30;
           const what = `${a.kind === "laptop" ? "laptop" : "computer"} ${a.assetTag}`;
-          await notify({
-            users: [a.holderUser], kind: "reminder", organization: org._id, href: "",
-            title: `Security check on your ${what} tomorrow at ${a.time}`,
-            body: `It takes about ${mins} minutes. Keep it on and logged in, and save your work before.`,
-          });
-          const u = await User.findById(a.holderUser).select("email name").lean<any>();
-          if (u?.email) {
-            await sendMail({
-              to: u.email, organization: org._id,
-              subject: `Security check on your ${what} — ${longDay(tomorrow)} at ${a.time}`,
-              html: `<p>Hi ${u.name ?? ""},</p><p>Your ${what} (${a.assetName}) has its monthly security check on <b>${longDay(tomorrow)} at ${a.time}</b>. It takes about ${mins} minutes.</p><p>Please keep it switched on and logged in at that time, and save your work before. If that time doesn't work, tell HR or IT.</p><p>— ${org.name ?? "HRMS"}</p>`,
+          const checker = (round?.onsiteCheckers ?? []).find((c: any) => c.office === a.office)?.user ?? null;
+          const to = a.holderUser ?? checker;
+          if (to) {
+            const own = !!a.holderUser;
+            await notify({
+              users: [to], kind: "reminder", organization: org._id, href: own ? "" : "/security-audits",
+              title: own ? `Security check on your ${what} tomorrow at ${a.time}` : `Shared ${what} (${a.office}) has its security check tomorrow at ${a.time}`,
+              body: own ? `Done remotely, about ${mins} minutes. Keep it on and logged in, and accept the remote session when asked.` : `Please switch it on, log in and accept the remote session at ${a.time}.`,
             });
+            const u = await User.findById(to).select("email name").lean<any>();
+            if (u?.email) {
+              await sendMail({
+                to: u.email, organization: org._id,
+                subject: `Security check on ${own ? "your" : "the shared"} ${what} — ${longDay(tomorrow)} at ${a.time}`,
+                html: own
+                  ? `<p>Hi ${u.name ?? ""},</p><p>Your ${what} (${a.assetName}) has its monthly security check on <b>${longDay(tomorrow)} at ${a.time}</b>. It is done remotely and takes about ${mins} minutes.</p><p>Please keep it switched on and logged in at that time, save your work before, and accept the remote session when the auditor connects. If that time doesn't work, tell HR or IT.</p><p>— ${org.name ?? "HRMS"}</p>`
+                  : `<p>Hi ${u.name ?? ""},</p><p>The shared ${what} (${a.assetName}) in ${a.office} has its monthly security check on <b>${longDay(tomorrow)} at ${a.time}</b>, done remotely.</p><p>As the office's on-site checker, please switch it on, log in and accept the remote session when the auditor connects.</p><p>— ${org.name ?? "HRMS"}</p>`,
+              });
+            }
+            told++;
           }
           await SecurityAudit.updateOne({ _id: a._id }, { $set: { remindedAt: now } });
-          told++;
+        }
+
+        // The on-site checkers: their office's list on the first day, then every Monday while anything is left.
+        const rounds = await SecurityAuditRound.find({ organization: org._id, startDate: { $lte: today }, checkerNoticeFor: { $ne: today }, "onsiteCheckers.0": { $exists: true } }).lean<any[]>();
+        for (const r of rounds) {
+          if (today !== r.startDate && weekday(today) !== 1) continue;
+          for (const c of r.onsiteCheckers) {
+            const left = await SecurityAudit.countDocuments({ round: r._id, office: c.office, onsiteDoneAt: null });
+            if (!left) continue;
+            await notify({
+              users: [c.user], kind: "reminder", organization: org._id, href: "/security-audits",
+              title: `On-site security checks: ${left} machine${left === 1 ? "" : "s"} left in ${c.office}`,
+              body: "Check each machine's asset sticker and condition and add a photo — any day this month.",
+            });
+            const u = await User.findById(c.user).select("email name").lean<any>();
+            if (u?.email) {
+              await sendMail({
+                to: u.email, organization: org._id,
+                subject: `On-site security checks — ${left} machine${left === 1 ? "" : "s"} left in ${c.office}`,
+                html: `<p>Hi ${u.name ?? ""},</p><p>You are the on-site checker for <b>${c.office}</b> this month. ${left} machine${left === 1 ? " is" : "s are"} still to check.</p><p>For each one: is the asset sticker there and does it match, is it in good condition — and add a photo. Open <b>Security Audits → My on-site checks</b> in HRMS.</p><p>— ${org.name ?? "HRMS"}</p>`,
+              });
+            }
+            lists++;
+          }
+          await SecurityAuditRound.updateOne({ _id: r._id }, { $set: { checkerNoticeFor: today } });
         }
       }
     });

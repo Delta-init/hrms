@@ -3996,16 +3996,16 @@ export interface ViewAsLogRow { _id: string; action: string; actorName: string; 
 export type AssetOs = "" | "windows" | "mac" | "linux" | "chromeos" | "other";
 export const ASSET_OS_LABELS: Record<Exclude<AssetOs, "">, string> = { windows: "Windows", mac: "Mac", linux: "Linux", chromeos: "ChromeOS", other: "Other" };
 export const AUDIT_CHECKS = [
-  { key: "updates", label: "Windows is up to date" },
-  { key: "antivirus", label: "Antivirus on and up to date" },
-  { key: "firewall", label: "Firewall on" },
-  { key: "screen_lock", label: "Password and screen lock set" },
-  { key: "admin_accounts", label: "No unknown admin accounts" },
-  { key: "software", label: "No unapproved software" },
-  { key: "encryption", label: "Disk encryption (BitLocker) on" },
-  { key: "usb", label: "USB storage policy followed" },
-  { key: "tag_serial", label: "Asset tag and serial match HRMS" },
-  { key: "physical", label: "Physical condition fine" },
+  { key: "updates", part: "remote", label: "Windows is up to date" },
+  { key: "antivirus", part: "remote", label: "Antivirus on and up to date" },
+  { key: "firewall", part: "remote", label: "Firewall on" },
+  { key: "screen_lock", part: "remote", label: "Password and screen lock set" },
+  { key: "admin_accounts", part: "remote", label: "No unknown admin accounts" },
+  { key: "software", part: "remote", label: "No unapproved software" },
+  { key: "encryption", part: "remote", label: "Disk encryption (BitLocker) on" },
+  { key: "usb", part: "remote", label: "USB storage policy followed" },
+  { key: "tag_serial", part: "onsite", label: "Asset tag and serial match HRMS" },
+  { key: "physical", part: "onsite", label: "Physical condition fine" },
 ] as const;
 export type AuditCheckResult = "pass" | "fail" | "na";
 export interface AuditCheck { key: string; result: AuditCheckResult; note?: string; fixedAt?: string | null; fixedByName?: string; fixedNote?: string }
@@ -4026,10 +4026,19 @@ export interface SecurityAuditRow {
   checks: AuditCheck[]; notes?: string; auditorName?: string; doneAt?: string | null;
   moves: Array<{ from: string; to: string; why: string; byName: string; at: string }>;
   files?: AuditFile[];
+  remoteDoneAt?: string | null; remoteByName?: string; onsiteDoneAt?: string | null; onsiteByName?: string;
+  scan?: AuditScan;
 }
+export type AuditPart = "remote" | "onsite";
+export interface AuditScan {
+  at?: string | null; computerName?: string; serial?: string; serialOnRecord?: string; serialMatches?: boolean | null;
+  suggestions?: Array<{ key: string; result: "" | "pass" | "fail"; why: string }>; lists?: { admins?: string[]; software?: string[] };
+}
+export interface MyOnsiteRound { roundId: string; month: string; offices: string[]; audits: SecurityAuditRow[] }
 export interface SecurityAuditRound {
   _id: string; month: string; startDate: string; minutesPerMachine: number; perDay: number; slots: string[]; holidays: string[];
   auditors: Array<{ _id: string; name: string; email?: string }> | string[]; createdByName?: string; createdAt: string;
   total?: number; done?: number; issues?: number;
   files?: AuditFile[];
+  onsiteCheckers?: Array<{ office: string; user: { _id: string; name: string; email?: string } | string | null }>;
 }

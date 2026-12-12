@@ -1,6 +1,8 @@
 import { Router } from "express";
 import { authenticate } from "../middleware/auth.js";
-import { checkPermission } from "../middleware/permissions.js";
+import { checkPermission, hasPermission } from "../middleware/permissions.js";
+import type { Response, NextFunction } from "express";
+import type { AuthenticatedRequest } from "../types/index.js";
 import * as c from "../controllers/securityAuditController.js";
 import { uploadTaskFiles } from "../middleware/upload.js";
 
@@ -19,11 +21,19 @@ router.delete("/rounds/:id/files", can("edit"), c.removeRoundFile);
 router.post("/audits/:id/files", can("edit"), uploadTaskFiles, c.addAuditFiles);
 router.delete("/audits/:id/files", can("edit"), c.removeAuditFile);
 router.get("/machines", can("view"), c.getMachines);
-router.get("/people", can("create"), c.getPeople);
+// Planners and auditors both pick people (auditors, on-site checkers).
+const planOrAudit = (req: AuthenticatedRequest, res: Response, next: NextFunction) =>
+  hasPermission(req.user?.role, "securityAudits", "create") ? next() : can("edit")(req, res, next);
+router.get("/people", planOrAudit as never, c.getPeople);
 router.get("/issues", can("view"), c.openIssues);
 router.get("/asset/:assetId", checkPermission("assets", "view"), c.assetAudits);
 router.patch("/audits/:id/record", can("edit"), c.recordAudit);
 router.patch("/audits/:id/miss", can("edit"), c.missAudit);
 router.patch("/audits/:id/move", can("edit"), c.moveAudit);
 router.patch("/audits/:id/issues/:key/fix", can("edit"), c.fixIssue);
+// Remote / on-site (2026-12-12). The on-site part needs only view: the service lets the office's named checker in.
+router.get("/my-onsite", can("view"), c.myOnsite);
+router.post("/audits/:id/onsite", can("view"), uploadTaskFiles, c.recordOnsite);
+router.put("/rounds/:id/checkers", can("edit"), c.setCheckers);
+router.post("/audits/:id/scan", can("edit"), c.scanAudit);
 export default router;
