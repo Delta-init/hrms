@@ -4009,15 +4009,27 @@ export const AUDIT_CHECKS = [
 ] as const;
 export type AuditCheckResult = "pass" | "fail" | "na";
 export interface AuditCheck { key: string; result: AuditCheckResult; note?: string; fixedAt?: string | null; fixedByName?: string; fixedNote?: string }
+export interface AuditFile { key: string; name: string; url: string; at?: string; byName?: string; removedAt?: string | null; removedByName?: string }
+export interface AuditCompareLine { assetTag: string; assetName: string; office: string; holderName: string; items: string[] }
+export interface AuditHeadline { total: number; done: number; passed: number; issues: number }
+export interface SecurityAuditCompare {
+  month: string; previousMonth: string | null;
+  headline: { now: AuditHeadline; before: AuditHeadline | null };
+  perCheck: Array<{ key: string; label: string; now: number; before: number }>;
+  perOffice: Array<{ office: string; now: AuditHeadline; before: AuditHeadline }>;
+  machines: { newProblems: AuditCompareLine[]; fixed: AuditCompareLine[]; stillFailing: AuditCompareLine[]; newThisMonth: AuditCompareLine[]; notAuditedYet: AuditCompareLine[]; goneSinceLastMonth: AuditCompareLine[] };
+}
 export interface SecurityAuditRow {
   _id: string; round: string; asset: string; assetTag: string; assetName: string; kind: "pc" | "laptop";
   office: string; location: string; department: string; holderName: string; inRepair: boolean; order: number;
   date: string; time: string; startsAt: string; status: "scheduled" | "done"; result: "" | "pass" | "issues";
   checks: AuditCheck[]; notes?: string; auditorName?: string; doneAt?: string | null;
   moves: Array<{ from: string; to: string; why: string; byName: string; at: string }>;
+  files?: AuditFile[];
 }
 export interface SecurityAuditRound {
   _id: string; month: string; startDate: string; minutesPerMachine: number; perDay: number; slots: string[]; holidays: string[];
   auditors: Array<{ _id: string; name: string; email?: string }> | string[]; createdByName?: string; createdAt: string;
   total?: number; done?: number; issues?: number;
+  files?: AuditFile[];
 }

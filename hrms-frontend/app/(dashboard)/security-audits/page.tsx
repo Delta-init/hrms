@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, CalendarPlus, CheckCircle2, Download, Laptop, ListChecks, Loader2, Monitor, ShieldCheck, Trash2 } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowUp, CalendarPlus, CheckCircle2, Download, FileText, GitCompare, Laptop, ListChecks, Loader2, Monitor, Paperclip, ShieldCheck, Trash2, X } from "lucide-react";
 import { PageHeader } from "@/components/shared/PageHeader";
 import { Tabs } from "@/components/shared/Tabs";
 import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
@@ -17,9 +17,9 @@ import {
 import { useAuth } from "@/hooks/useAuth";
 import {
   useAuditMachines, useAuditPeople, useAuditRound, useAuditRounds, useDeleteRound, useFixIssue, useMissAudit, useMoveAudit,
-  useOpenAuditIssues, usePlanRound, useRecordAudit,
+  useOpenAuditIssues, usePlanRound, useRecordAudit, useAuditCompare, useAttachAuditFiles, useRemoveAuditFile,
 } from "@/hooks/useSecurityAudits";
-import { AUDIT_CHECKS, type AuditCheckResult, type SecurityAuditRound, type SecurityAuditRow } from "@/types";
+import { AUDIT_CHECKS, type AuditCheckResult, type AuditCompareLine, type AuditFile, type AuditHeadline, type SecurityAuditRound, type SecurityAuditRow } from "@/types";
 import { cn } from "@/lib/utils";
 
 /* Monthly security audits (2026-12-12): plan a month, audit each machine against the checklist, follow up the failures. */
@@ -66,11 +66,13 @@ function TimetableTab() {
   const [status, setStatus] = useState(ALL);
   const [office, setOffice] = useState(ALL);
   const [search, setSearch] = useState("");
-  const [auditing, setAuditing] = useState<SecurityAuditRow | null>(null);
+  const [auditingId, setAuditingId] = useState<string | null>(null);
   const [missing, setMissing] = useState<SecurityAuditRow | null>(null);
   const [moving, setMoving] = useState<SecurityAuditRow | null>(null);
 
   const audits = data?.audits ?? [];
+  // Looked up from the live list, so a file attached in the dialog shows at once.
+  const auditing = auditingId ? audits.find((a) => a._id === auditingId) ?? null : null;
   const offices = useMemo(() => Array.from(new Set(audits.map((a) => a.office))), [audits]);
   const today = todayDubai();
   const shown = audits.filter((a) =>
@@ -130,6 +132,13 @@ function TimetableTab() {
             {(data.round.auditors as Array<{ name?: string }>).map((a) => a?.name).filter(Boolean).join(", ") || "—"} · Planned by {data.round.createdByName || "—"}.
             {" "}Whoever uses a machine is told the day before.
           </p>
+          <div className="grid gap-4 lg:grid-cols-[1fr_2fr]">
+            <Card className="p-4">
+              <p className="mb-2 flex items-center gap-1.5 text-sm font-semibold"><FileText className="h-4 w-4" />Month report</p>
+              <FilesBox kind="round" id={data.round._id} files={data.round.files ?? []} canEdit={canAudit} empty="No report attached for this month." />
+            </Card>
+            <ComparePanel roundId={data.round._id} />
+          </div>
           <Card className="flex flex-wrap items-center gap-3 p-4">
             <Input placeholder="Search tag, machine or person…" value={search} onChange={(e) => setSearch(e.target.value)} className="h-9 min-w-[200px] flex-1" />
             <Select value={status} onValueChange={setStatus}>
@@ -168,11 +177,11 @@ function TimetableTab() {
                         </td>
                         <td className="px-2 py-2.5 text-xs"><p>{a.office}{a.location ? ` · ${a.location}` : ""}</p><p className="text-muted-foreground">{a.department || "—"}</p></td>
                         <td className="px-2 py-2.5 text-xs">{a.holderName || "—"}</td>
-                        <td className="px-2 py-2.5"><StatusBadge a={a} today={today} />{a.moves.length > 0 && <p className="mt-1 text-[11px] text-muted-foreground">Was {a.moves[a.moves.length - 1]!.from} — {a.moves[a.moves.length - 1]!.why}</p>}</td>
+                        <td className="px-2 py-2.5"><StatusBadge a={a} today={today} />{liveFiles(a.files).length > 0 && <span className="ml-1.5 inline-flex items-center gap-0.5 text-[11px] text-muted-foreground"><Paperclip className="h-3 w-3" />{liveFiles(a.files).length}</span>}{a.moves.length > 0 && <p className="mt-1 text-[11px] text-muted-foreground">Was {a.moves[a.moves.length - 1]!.from} — {a.moves[a.moves.length - 1]!.why}</p>}</td>
                         <td className="whitespace-nowrap px-4 py-2.5 text-right">
                           {canAudit && (
                             <div className="flex justify-end gap-1.5">
-                              <Button size="sm" variant={a.status === "done" ? "outline" : "default"} onClick={() => setAuditing(a)}>{a.status === "done" ? "View / redo" : "Audit"}</Button>
+                              <Button size="sm" variant={a.status === "done" ? "outline" : "default"} onClick={() => setAuditingId(a._id)}>{a.status === "done" ? "View / redo" : "Audit"}</Button>
                               {a.status !== "done" && <Button size="sm" variant="outline" onClick={() => setMissing(a)}>Missed</Button>}
                               {a.status !== "done" && <Button size="sm" variant="ghost" onClick={() => setMoving(a)}>Move</Button>}
                             </div>
@@ -189,7 +198,7 @@ function TimetableTab() {
       ))}
 
       {planning && <PlanDialog onClose={(id) => { setPlanning(false); if (id) setRoundId(id); }} taken={rounds.map((r) => r.month)} />}
-      <AuditDialog audit={auditing} onClose={() => setAuditing(null)} />
+      <AuditDialog audit={auditing} onClose={() => setAuditingId(null)} />
       <MissDialog audit={missing} onClose={() => setMissing(null)} />
       {data && <MoveDialog audit={moving} round={data.round} onClose={() => setMoving(null)} />}
       <ConfirmDialog open={deleting} onOpenChange={setDeleting} title="Delete this plan?" confirmLabel="Delete plan"
@@ -304,7 +313,8 @@ function AuditDialog({ audit, onClose }: { audit: SecurityAuditRow | null; onClo
       return [c.key, { result: old?.result, note: old?.note ?? "" }];
     })));
     setNotes(audit.notes ?? "");
-  }, [audit]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [audit?._id]);
   if (!audit) return null;
   const open = AUDIT_CHECKS.filter((c) => !checks[c.key]?.result).length;
   const fails = AUDIT_CHECKS.filter((c) => checks[c.key]?.result === "fail").length;
@@ -345,7 +355,11 @@ function AuditDialog({ audit, onClose }: { audit: SecurityAuditRow | null; onClo
             );
           })}
           <div className="space-y-1.5 pt-1"><Label>Notes</Label><Textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Anything else seen" /></div>
-          {audit.status === "done" && <p className="text-xs text-muted-foreground">Audited by {audit.auditorName} — saving again replaces this audit.</p>}
+          <div className="space-y-1.5 pt-1">
+            <Label>Documents</Label>
+            <FilesBox kind="audit" id={audit._id} files={audit.files ?? []} canEdit empty="Nothing attached — add the audit report or screenshots." />
+          </div>
+          {audit.status === "done" && <p className="text-xs text-muted-foreground">Audited by {audit.auditorName} — saving again replaces the checklist; documents stay.</p>}
         </div>
         <ResponsiveDialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>
@@ -482,6 +496,147 @@ function MachinesTab() {
           </tbody>
         </table>
       </div>
+    </Card>
+  );
+}
+
+/* ─────────────────────────── Documents (2026-12-12) ─────────────────────────── */
+
+const liveFiles = (files?: AuditFile[]) => (files ?? []).filter((f) => !f.removedAt);
+const ACCEPT = "application/pdf,image/jpeg,image/png,image/webp";
+
+function FilesBox({ kind, id, files, canEdit, empty }: { kind: "audit" | "round"; id: string; files: AuditFile[]; canEdit: boolean; empty: string }) {
+  const attach = useAttachAuditFiles();
+  const remove = useRemoveAuditFile();
+  const live = liveFiles(files);
+  const gone = files.filter((f) => f.removedAt);
+  const fmt = (d?: string | null) => d ? new Date(d).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "Asia/Dubai" }) : "";
+  return (
+    <div className="space-y-2">
+      {!live.length ? <p className="text-xs text-muted-foreground">{empty}</p> : (
+        <ul className="space-y-1">
+          {live.map((f) => (
+            <li key={f.key} className="flex items-center justify-between gap-2 rounded-lg border border-border px-2.5 py-1.5 text-sm">
+              <a href={f.url} target="_blank" rel="noreferrer" className="flex min-w-0 items-center gap-1.5 text-primary hover:underline"><FileText className="h-3.5 w-3.5 shrink-0" /><span className="truncate">{f.name}</span></a>
+              <span className="flex shrink-0 items-center gap-2 text-[11px] text-muted-foreground">
+                {f.byName} · {fmt(f.at)}
+                {canEdit && <button type="button" title="Remove" disabled={remove.isPending} onClick={() => remove.mutate({ kind, id, key: f.key })} className="rounded p-0.5 hover:bg-muted"><X className="h-3.5 w-3.5" /></button>}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {gone.length > 0 && <p className="text-[11px] text-muted-foreground">Removed: {gone.map((f) => `${f.name} (${f.removedByName}, ${fmt(f.removedAt)})`).join(" · ")}</p>}
+      {canEdit && live.length < 10 && (
+        <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-dashed border-border px-3 py-1.5 text-xs text-muted-foreground hover:bg-muted">
+          {attach.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Paperclip className="h-3.5 w-3.5" />}
+          Attach PDF or photos (max {10 - live.length}, 10 MB each)
+          <input type="file" multiple accept={ACCEPT} className="hidden" disabled={attach.isPending}
+            onChange={(e) => { const picked = Array.from(e.target.files ?? []); e.target.value = ""; if (picked.length) attach.mutate({ kind, id, files: picked.slice(0, 10 - live.length) }); }} />
+        </label>
+      )}
+    </div>
+  );
+}
+
+/* ─────────────────────────── This month against last (2026-12-12) ─────────────────────────── */
+
+function Delta({ now, before, goodWhenUp }: { now: number; before: number; goodWhenUp: boolean }) {
+  const d = now - before;
+  if (!d) return <span className="text-[11px] text-muted-foreground">same</span>;
+  const good = goodWhenUp ? d > 0 : d < 0;
+  return <span className={cn("inline-flex items-center text-[11px] font-medium", good ? "text-emerald-600" : "text-red-600")}>{d > 0 ? <ArrowUp className="h-3 w-3" /> : <ArrowDown className="h-3 w-3" />}{Math.abs(d)}</span>;
+}
+const pctOf = (h?: AuditHeadline | null) => h && h.done ? Math.round((h.passed / h.done) * 100) : 0;
+
+function ComparePanel({ roundId }: { roundId: string }) {
+  const { data: c, isLoading } = useAuditCompare(roundId);
+  const [open, setOpen] = useState<string | null>(null);
+  if (isLoading || !c) return <Card className="p-4"><Spinner /></Card>;
+  if (!c.previousMonth || !c.headline.before) {
+    return <Card className="p-4"><p className="mb-1 flex items-center gap-1.5 text-sm font-semibold"><GitCompare className="h-4 w-4" />Compared with last month</p><p className="text-sm text-muted-foreground">This is the first month planned — next month is compared with this one.</p></Card>;
+  }
+  const n = c.headline.now, b = c.headline.before;
+  const groups: Array<[string, string, AuditCompareLine[], string]> = [
+    ["new", "New problems", c.machines.newProblems, "Passed last month, issues now"],
+    ["fixed", "Fixed since last month", c.machines.fixed, "Issues last month, passed now"],
+    ["still", "Still failing", c.machines.stillFailing, "The same item failed both months"],
+    ["todo", "Not audited yet", c.machines.notAuditedYet, "Planned this month, not done"],
+    ["added", "New this month", c.machines.newThisMonth, "Not in last month's plan"],
+    ["gone", "Gone since last month", c.machines.goneSinceLastMonth, "In last month's plan, not in this one"],
+  ];
+  const exportCsv = () => {
+    const rows: string[][] = [["Section", "Item", monthLong(c.month), monthLong(c.previousMonth!), "Change"]];
+    const hl: Array<[string, number, number]> = [["Machines", n.total, b.total], ["Audited", n.done, b.done], ["Passed", n.passed, b.passed], ["With issues", n.issues, b.issues], ["Pass rate %", pctOf(n), pctOf(b)]];
+    hl.forEach(([k, x, y]) => rows.push(["Headline", k, String(x), String(y), String(x - y)]));
+    c.perCheck.forEach((p) => rows.push(["Machines failing", p.label, String(p.now), String(p.before), String(p.now - p.before)]));
+    c.perOffice.forEach((o) => rows.push(["Pass rate % by office", o.office, String(pctOf(o.now)), String(pctOf(o.before)), String(pctOf(o.now) - pctOf(o.before))]));
+    groups.forEach(([, label, list]) => list.forEach((m) => rows.push([label, `${m.assetTag} ${m.assetName}`, m.items.join("; "), m.office, m.holderName])));
+    const csv = rows.map((r) => r.map((v) => `"${String(v ?? "").replace(/"/g, '""')}"`).join(",")).join("\n");
+    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+    const link = document.createElement("a"); link.href = url; link.download = `security-audits-${c.month}-vs-${c.previousMonth}.csv`; link.click(); URL.revokeObjectURL(url);
+  };
+  return (
+    <Card className="p-4">
+      <div className="mb-3 flex items-center justify-between gap-2">
+        <p className="flex items-center gap-1.5 text-sm font-semibold"><GitCompare className="h-4 w-4" />{monthLong(c.month)} against {monthLong(c.previousMonth)}</p>
+        <Button size="sm" variant="outline" onClick={exportCsv}><Download className="h-4 w-4" />Export</Button>
+      </div>
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        {([["Audited", n.done, b.done, true], ["Passed", n.passed, b.passed, true], ["With issues", n.issues, b.issues, false], ["Pass rate %", pctOf(n), pctOf(b), true]] as Array<[string, number, number, boolean]>).map(([k, x, y, up]) => (
+          <div key={k} className="rounded-lg bg-muted/40 p-2">
+            <p className="text-[11px] text-muted-foreground">{k}</p>
+            <p className="flex items-baseline gap-1.5"><span className="text-base font-semibold">{x}</span><span className="text-[11px] text-muted-foreground">was {y}</span><Delta now={x} before={y} goodWhenUp={up} /></p>
+          </div>
+        ))}
+      </div>
+      <div className="mt-3 grid gap-3 md:grid-cols-2">
+        <div>
+          <p className="mb-1 text-xs font-medium text-muted-foreground">Machines failing each item</p>
+          <table className="w-full text-xs"><tbody>
+            {c.perCheck.map((p) => (
+              <tr key={p.key} className="border-b border-border/50 last:border-0">
+                <td className="py-1 pr-2">{p.label}</td>
+                <td className="py-1 text-right tabular-nums">{p.before} → <b>{p.now}</b></td>
+                <td className="w-10 py-1 text-right"><Delta now={p.now} before={p.before} goodWhenUp={false} /></td>
+              </tr>
+            ))}
+          </tbody></table>
+        </div>
+        <div>
+          <p className="mb-1 text-xs font-medium text-muted-foreground">Pass rate by office</p>
+          <table className="w-full text-xs"><tbody>
+            {c.perOffice.map((o) => (
+              <tr key={o.office} className="border-b border-border/50 last:border-0">
+                <td className="py-1 pr-2">{o.office}</td>
+                <td className="py-1 text-right tabular-nums">{pctOf(o.before)}% → <b>{pctOf(o.now)}%</b></td>
+                <td className="w-10 py-1 text-right"><Delta now={pctOf(o.now)} before={pctOf(o.before)} goodWhenUp /></td>
+              </tr>
+            ))}
+          </tbody></table>
+        </div>
+      </div>
+      <div className="mt-3 flex flex-wrap gap-1.5">
+        {groups.map(([key, label, list]) => (
+          <button key={key} type="button" onClick={() => setOpen(open === key ? null : key)}
+            className={cn("rounded-full border px-2.5 py-1 text-xs", open === key ? "border-primary bg-primary/10 text-primary" : "border-border text-muted-foreground hover:bg-muted")}>
+            {label} · {list.length}
+          </button>
+        ))}
+      </div>
+      {open && (() => {
+        const g = groups.find((x) => x[0] === open)!;
+        return (
+          <div className="mt-2 rounded-lg border border-border p-2">
+            <p className="mb-1 text-[11px] text-muted-foreground">{g[3]}</p>
+            {!g[2].length ? <p className="text-xs text-muted-foreground">None.</p> : (
+              <ul className="space-y-1 text-xs">
+                {g[2].map((m) => <li key={m.assetTag}><b>{m.assetTag}</b> <span className="text-muted-foreground">{m.office}{m.holderName ? ` · ${m.holderName}` : ""}</span>{m.items.length > 0 && <span> — {m.items.join(", ")}</span>}</li>)}
+              </ul>
+            )}
+          </div>
+        );
+      })()}
     </Card>
   );
 }

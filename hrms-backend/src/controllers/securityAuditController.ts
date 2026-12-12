@@ -2,6 +2,9 @@ import type { Response, NextFunction } from "express";
 import type { AuthenticatedRequest } from "../types/index.js";
 import { SecurityAuditService } from "../services/securityAuditService.js";
 import { sendSuccess } from "../utils/response.js";
+import { putObject, attachmentKey } from "../services/uploadService.js";
+import { extFromMime } from "../middleware/upload.js";
+import { getOrgId } from "../utils/orgContext.js";
 
 /* Monthly security audits (2026-12-12). */
 const service = new SecurityAuditService();
@@ -24,3 +27,21 @@ export const moveAudit = wrap("Moved", (req) => service.move(id(req), body(req) 
 export const fixIssue = wrap("Marked fixed", (req) => service.fix(id(req), String(req.params.key), String(body(req).note ?? ""), req.user!.userId));
 export const openIssues = wrap("Open issues", () => service.openIssues());
 export const assetAudits = wrap("Audits for asset", (req) => service.forAsset(String(req.params.assetId)));
+
+/* Documents (2026-12-12): sent as multipart "files" (up to 10) — PDF or images, 10 MB each. */
+const stored = async (req: AuthenticatedRequest) => {
+  const sent = (req.files ?? {}) as Record<string, Express.Multer.File[]>;
+  const uploads = [...(sent.file ?? []), ...(sent.files ?? [])];
+  const out: Array<{ key: string; name: string }> = [];
+  for (const [i, f] of uploads.entries()) {
+    const key = attachmentKey(getOrgId(), req.user!.userId, "security-audit", extFromMime(f.mimetype), Date.now() + i);
+    await putObject(key, f.buffer, f.mimetype);
+    out.push({ key, name: f.originalname });
+  }
+  return out;
+};
+export const addAuditFiles = wrap("Attached", async (req) => service.addFiles("audit", id(req), await stored(req), req.user!.userId));
+export const removeAuditFile = wrap("Removed", (req) => service.removeFile("audit", id(req), String(req.query.key ?? ""), req.user!.userId));
+export const addRoundFiles = wrap("Attached", async (req) => service.addFiles("round", id(req), await stored(req), req.user!.userId));
+export const removeRoundFile = wrap("Removed", (req) => service.removeFile("round", id(req), String(req.query.key ?? ""), req.user!.userId));
+export const compareRound = wrap("Compared", (req) => service.compare(id(req)));

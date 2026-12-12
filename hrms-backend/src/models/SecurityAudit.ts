@@ -22,6 +22,20 @@ export const AUDIT_CHECKS = [
 ] as const;
 export const CHECK_KEYS = AUDIT_CHECKS.map((c) => c.key) as unknown as [string, ...string[]];
 
+/** A document attached to an audit or a month (2026-12-12: "upload doc report"). Removing one only marks it. */
+const fileSchema = new Schema(
+  {
+    key: { type: String, required: true },
+    name: { type: String, default: "Document" },
+    at: { type: Date, default: Date.now },
+    byName: { type: String, default: "" },
+    removedAt: { type: Date, default: null },
+    removedByName: { type: String, default: "" },
+  },
+  { _id: false }
+);
+export const MAX_FILES = 10;
+
 const roundSchema = new Schema(
   {
     organization: { type: Schema.Types.ObjectId, ref: "Organization", index: true, default: null },
@@ -38,6 +52,8 @@ const roundSchema = new Schema(
     createdByName: { type: String, default: "" },
     /** The last day the morning list went out, so it goes once. */
     morningListFor: { type: String, default: "" },
+    /** The month's own report — a signed summary, the IT company's report. */
+    files: { type: [fileSchema], default: [] },
   },
   { timestamps: true, versionKey: false }
 );
@@ -85,6 +101,8 @@ const auditSchema = new Schema(
     /** Moved or missed and rebooked: where it was, where it went, why. */
     moves: [{ _id: false, from: String, to: String, why: String, byName: String, at: Date }],
     remindedAt: { type: Date, default: null },
+    /** The audit's report, screenshots of the antivirus or update screens. */
+    files: { type: [fileSchema], default: [] },
   },
   { timestamps: true, versionKey: false }
 );
