@@ -181,6 +181,8 @@ export const navItems: {
   // Self-service "My Claims" for everyone; the review/all tabs are gated inside the page.
   { href: "/reimbursements", label: "Reimbursements", icon: Receipt, permModule: null },
   { href: "/assets", label: "Assets", icon: Boxes, permModule: "assets" },
+  // Monthly security audits of computers (2026-12-12).
+  { href: "/security-audits", label: "Security Audits", icon: ShieldCheck, permModule: "securityAudits" },
   { href: "/onboarding-tasks", label: "Onboarding Tasks", icon: ClipboardList, permModule: "onboardingTasks" },
   { href: "/letters", label: "Letters", icon: FileText, permModule: "letters" },
   { href: "/announcements", label: "Announcements", icon: Megaphone, permModule: "announcements" },

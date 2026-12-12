@@ -92,6 +92,8 @@ export const HRMS_MODULES = [
   "orgSwitch",
   // The email log and the activity log (2026-12-10). view reads both. New, so no role carries it until ticked.
   "logs",
+  // Monthly security audits of computers (2026-12-12): view sees, edit audits, create plans a month, delete drops a plan.
+  "securityAudits",
   "users",
   "roles",
   "settings",
@@ -1508,6 +1510,8 @@ export interface IAsset extends Document {
   quantity?: number;
   notes?: string;
   history: IAssetHistoryEntry[];
+  securityAudit?: boolean;
+  os?: "" | "windows" | "mac" | "linux" | "chromeos" | "other";
   createdBy?: Types.ObjectId | IUser | null;
   createdAt: Date;
   updatedAt: Date;

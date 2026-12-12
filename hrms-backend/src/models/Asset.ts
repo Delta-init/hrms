@@ -60,6 +60,10 @@ const assetSchema = new Schema<IAsset>(
     quantity: { type: Number, min: 1, default: 1 },
     notes: { type: String, trim: true, maxlength: 500 },
     history: { type: [assetHistorySchema], default: [] },
+    /** In the monthly security audit (2026-12-12). Ticked by hand: most desktops sit under "monitor", so the category can't tell. */
+    securityAudit: { type: Boolean, default: false, index: true },
+    /** windows · mac · linux · chromeos · other — "" when nobody has said. */
+    os: { type: String, enum: ["", "windows", "mac", "linux", "chromeos", "other"], default: "" },
     createdBy: { type: Schema.Types.ObjectId, ref: "User", default: null },
   },
   { timestamps: true, versionKey: false }

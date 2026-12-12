@@ -29,6 +29,7 @@ export const config = {
     "/organizations/:path*",
     "/users/:path*",
     "/logs/:path*",
+    "/security-audits/:path*",
     "/roles/:path*",
     "/settings/:path*",
     // The join link in meeting emails — a signed-out click lands on sign-in
