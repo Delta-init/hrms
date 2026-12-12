@@ -11,10 +11,11 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { assetFormSchema, type AssetFormValues } from "@/lib/validations/assetSchema";
 import { useCreateAsset, useIssueAsset, useUpdateAsset } from "@/hooks/useAssets";
-import { assetCategoryLabel, ASSET_CATEGORY_LABELS, ASSET_CONDITION_LABELS, type Asset, type AssetCondition } from "@/types";
+import { assetCategoryLabel, ASSET_CATEGORY_LABELS, ASSET_CONDITION_LABELS, ASSET_OS_LABELS, type Asset, type AssetCondition } from "@/types";
 
 interface Props {
   open: boolean;
@@ -24,7 +25,7 @@ interface Props {
   issueTo?: { _id: string; name: string } | null;
 }
 
-const EMPTY: AssetFormValues = { name: "", category: "laptop", assetTag: "", serialNumber: "", purchaseDate: "", purchaseCost: undefined, condition: "new", branch: "", location: "", quantity: 1, notes: "" };
+const EMPTY: AssetFormValues = { name: "", category: "laptop", assetTag: "", serialNumber: "", purchaseDate: "", purchaseCost: undefined, condition: "new", branch: "", location: "", quantity: 1, notes: "", securityAudit: false, os: "" };
 
 /** Picked from the dropdown to type a category nobody has used before. */
 const CUSTOM = "__custom__";
@@ -52,7 +53,7 @@ export function AssetDialog({ open, onOpenChange, asset, issueTo = null }: Props
         serialNumber: asset.serialNumber ?? "", purchaseDate: asset.purchaseDate?.slice(0, 10) ?? "",
         purchaseCost: asset.purchaseCost, condition: asset.condition,
         branch: asset.branch ?? "", location: asset.location ?? "", quantity: asset.quantity ?? 1,
-        notes: asset.notes ?? "",
+        notes: asset.notes ?? "", securityAudit: !!asset.securityAudit, os: asset.os ?? "",
       });
       setCustomCategory(false);
     } else {
@@ -178,6 +179,28 @@ export function AssetDialog({ open, onOpenChange, asset, issueTo = null }: Props
                   {(Object.keys(ASSET_CONDITION_LABELS) as AssetCondition[]).map((k) => <SelectItem key={k} value={k}>{ASSET_CONDITION_LABELS[k]}</SelectItem>)}
                 </SelectContent>
               </Select>
+            )} />
+          </div>
+
+          {/* Monthly security audit (2026-12-12). */}
+          <div className="grid gap-3 rounded-xl border border-border p-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label>Operating system</Label>
+              <Controller name="os" control={control} render={({ field }) => (
+                <Select value={field.value || "none"} onValueChange={(v) => field.onChange(v === "none" ? "" : v)}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">Not a computer / not set</SelectItem>
+                    {Object.entries(ASSET_OS_LABELS).map(([k, l]) => <SelectItem key={k} value={k}>{l}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              )} />
+            </div>
+            <Controller name="securityAudit" control={control} render={({ field }) => (
+              <label className="flex items-center justify-between gap-3 self-end rounded-lg bg-muted/40 px-3 py-2 text-sm">
+                <span>Include in monthly security audit</span>
+                <Switch checked={!!field.value} onCheckedChange={field.onChange} />
+              </label>
             )} />
           </div>
 

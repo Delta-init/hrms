@@ -26,6 +26,7 @@ import { startDocumentReminderCron } from "./jobs/documentReminderJob.js";
 import { startHolidayReminderCron } from "./jobs/holidayReminderJob.js";
 import { startReminderCron } from "./jobs/reminderJob.js";
 import { startTaskCron } from "./jobs/taskJob.js";
+import { startSecurityAuditCron } from "./jobs/securityAuditJob.js";
 import { startProbationCron } from "./jobs/probationJob.js";
 import { startMeetingReminderCron } from "./jobs/meetingReminderJob.js";
 import { startOfferInboxCron } from "./jobs/offerInboxJob.js";
@@ -120,6 +121,7 @@ const start = async () => {
   startHolidayReminderCron();
   startReminderCron();
   startTaskCron();
+  startSecurityAuditCron();
   startProbationCron();
   startMeetingReminderCron();
   startOfferInboxCron();

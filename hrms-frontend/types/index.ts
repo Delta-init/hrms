@@ -62,6 +62,8 @@ export const HRMS_MODULES = [
   "orgSwitch",
   // The email log and the activity log (2026-12-10).
   "logs",
+  // Monthly security audits of computers (2026-12-12).
+  "securityAudits",
   "users",
   "roles",
   // DGO Points. Employees need none of these for their own points; these are
@@ -114,6 +116,7 @@ export const MODULE_LABELS: Record<HrmsModule, string> = {
   organizations: "Organizations",
   orgSwitch: "Switch organisation (tick View)",
   logs: "Logs (emails & activity)",
+  securityAudits: "Security audits (view · audit = Edit · plan month = Create)",
   users: "Users",
   roles: "Roles & Permissions",
   dgoApprovals: "DGO Points · Approvals",
@@ -1650,6 +1653,9 @@ export interface Asset {
   quantity?: number;
   notes?: string;
   history: AssetHistoryEntry[];
+  /** In the monthly security audit (2026-12-12). */
+  securityAudit?: boolean;
+  os?: AssetOs;
   createdAt: string;
   updatedAt: string;
 }
@@ -3985,3 +3991,33 @@ export interface ActivityLogRow {
   area: string; action: string; recordId?: string; status: number; ok: boolean; ip?: string; device?: string; createdAt: string;
 }
 export interface ViewAsLogRow { _id: string; action: string; actorName: string; targetName?: string | null; detail?: string; createdAt: string }
+
+// ─── Security audits (2026-12-12) ────────────────────────────────────────────
+export type AssetOs = "" | "windows" | "mac" | "linux" | "chromeos" | "other";
+export const ASSET_OS_LABELS: Record<Exclude<AssetOs, "">, string> = { windows: "Windows", mac: "Mac", linux: "Linux", chromeos: "ChromeOS", other: "Other" };
+export const AUDIT_CHECKS = [
+  { key: "updates", label: "Windows is up to date" },
+  { key: "antivirus", label: "Antivirus on and up to date" },
+  { key: "firewall", label: "Firewall on" },
+  { key: "screen_lock", label: "Password and screen lock set" },
+  { key: "admin_accounts", label: "No unknown admin accounts" },
+  { key: "software", label: "No unapproved software" },
+  { key: "encryption", label: "Disk encryption (BitLocker) on" },
+  { key: "usb", label: "USB storage policy followed" },
+  { key: "tag_serial", label: "Asset tag and serial match HRMS" },
+  { key: "physical", label: "Physical condition fine" },
+] as const;
+export type AuditCheckResult = "pass" | "fail" | "na";
+export interface AuditCheck { key: string; result: AuditCheckResult; note?: string; fixedAt?: string | null; fixedByName?: string; fixedNote?: string }
+export interface SecurityAuditRow {
+  _id: string; round: string; asset: string; assetTag: string; assetName: string; kind: "pc" | "laptop";
+  office: string; location: string; department: string; holderName: string; inRepair: boolean; order: number;
+  date: string; time: string; startsAt: string; status: "scheduled" | "done"; result: "" | "pass" | "issues";
+  checks: AuditCheck[]; notes?: string; auditorName?: string; doneAt?: string | null;
+  moves: Array<{ from: string; to: string; why: string; byName: string; at: string }>;
+}
+export interface SecurityAuditRound {
+  _id: string; month: string; startDate: string; minutesPerMachine: number; perDay: number; slots: string[]; holidays: string[];
+  auditors: Array<{ _id: string; name: string; email?: string }> | string[]; createdByName?: string; createdAt: string;
+  total?: number; done?: number; issues?: number;
+}

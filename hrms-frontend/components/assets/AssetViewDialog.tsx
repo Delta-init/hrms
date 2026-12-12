@@ -1,5 +1,6 @@
 "use client";
-import { Building2 } from "lucide-react";
+import { Building2, Loader2 } from "lucide-react";
+import { useAssetSecurityAudits } from "@/hooks/useSecurityAudits";
 import {
   ResponsiveDialog, ResponsiveDialogContent, ResponsiveDialogHeader,
   ResponsiveDialogTitle, ResponsiveDialogDescription,
@@ -102,6 +103,8 @@ export function AssetViewDialog({ asset, onOpenChange }: { asset: Asset | null; 
                 </div>
               )}
 
+              {asset.securityAudit && <AssetAudits assetId={asset._id} />}
+
               <div>
                 <p className="mb-2 text-xs text-muted-foreground">History</p>
                 {!asset.history.length ? (
@@ -132,5 +135,32 @@ export function AssetViewDialog({ asset, onOpenChange }: { asset: Asset | null; 
         )}
       </ResponsiveDialogContent>
     </ResponsiveDialog>
+  );
+}
+
+/** The machine's security audits, newest first (2026-12-12). */
+function AssetAudits({ assetId }: { assetId: string }) {
+  const { data = [], isLoading } = useAssetSecurityAudits(assetId);
+  return (
+    <div>
+      <p className="mb-2 text-xs text-muted-foreground">Security audits</p>
+      {isLoading ? <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" /> : !data.length ? (
+        <p className="rounded-lg border border-dashed border-border py-3 text-center text-sm text-muted-foreground">In the monthly audit — none planned yet.</p>
+      ) : (
+        <div className="space-y-1.5">
+          {data.map((a) => {
+            const open = a.checks.filter((c) => c.result === "fail" && !c.fixedAt).length;
+            return (
+              <div key={a._id} className="flex items-center justify-between gap-2 rounded-lg border border-border px-2.5 py-1.5 text-sm">
+                <span>{new Date(`${a.date}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" })} · {a.time}</span>
+                <span className={a.status !== "done" ? "text-muted-foreground" : a.result === "pass" ? "text-emerald-600" : "text-red-600"}>
+                  {a.status !== "done" ? "Planned" : a.result === "pass" ? "Passed" : `Issues${open ? ` (${open} open)` : " (all fixed)"}`}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
   );
 }

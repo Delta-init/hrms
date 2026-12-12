@@ -16,6 +16,8 @@ export const assetFormSchema = z.object({
   location: z.string().max(80).optional(),
   quantity: z.coerce.number().int().min(1).optional(),
   notes: z.string().max(500).optional(),
+  securityAudit: z.boolean().optional(),
+  os: z.enum(["", "windows", "mac", "linux", "chromeos", "other"]).optional(),
 });
 export type AssetFormValues = z.infer<typeof assetFormSchema>;
 
