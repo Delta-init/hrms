@@ -1,8 +1,11 @@
 "use client";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useForm, Controller } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Loader2 } from "lucide-react";
+import { Copy, Loader2 } from "lucide-react";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import api from "@/lib/axios";
+import { toast } from "@/lib/toast";
 import {
   ResponsiveDialog,
   ResponsiveDialogContent,
@@ -19,8 +22,8 @@ import {
   createRoleSchema, updateRoleSchema,
   type CreateRoleFormValues, type UpdateRoleFormValues,
 } from "@/lib/validations/roleSchema";
-import { useCreateRole, useUpdateRole } from "@/hooks/useRoles";
-import type { Role, PermissionsMap } from "@/types";
+import { useCreateRole, useUpdateRole, useRolesSimple } from "@/hooks/useRoles";
+import type { ApiResponse, Role, PermissionsMap } from "@/types";
 import { HRMS_MODULES } from "@/types";
 
 const defaultPermissions: PermissionsMap = Object.fromEntries(
@@ -47,6 +50,7 @@ export function RoleDialog({ open, onOpenChange, role }: RoleDialogProps) {
     handleSubmit,
     control,
     reset,
+    setValue,
     formState: { errors },
   } = useForm<CreateRoleFormValues>({
     resolver: zodResolver(isEditing ? updateRoleSchema : createRoleSchema) as never,
@@ -70,6 +74,29 @@ export function RoleDialog({ open, onOpenChange, role }: RoleDialogProps) {
       }
     }
   }, [open, role, reset]);
+
+  // Copy permissions from another role (2026-12-14): fills the ticks only — nothing is saved until Create / Save.
+  const { data: allRoles = [] } = useRolesSimple();
+  const [copyFrom, setCopyFrom] = useState("");
+  const [copying, setCopying] = useState(false);
+  useEffect(() => { if (open) setCopyFrom(""); }, [open]);
+  const copyable = allRoles.filter((r) => r._id !== role?._id && !(r.isSystemRole && r.roleName === "Super Admin"));
+  const copyPermissions = async (id: string) => {
+    setCopyFrom(id);
+    setCopying(true);
+    try {
+      const res = await api.get<ApiResponse<Role>>(`/roles/${id}`);
+      const from = res.data.data;
+      if (!from) throw new Error();
+      setValue("permissions", { ...defaultPermissions, ...from.permissions } as never, { shouldDirty: true });
+      toast.success(`Permissions copied from ${from.roleName} — change what you need, then ${isEditing ? "save" : "create"}`);
+    } catch {
+      toast.error("Couldn't copy that role's permissions");
+      setCopyFrom("");
+    } finally {
+      setCopying(false);
+    }
+  };
 
   const onSubmit = (data: CreateRoleFormValues) => {
     if (isEditing) {
@@ -120,11 +147,22 @@ export function RoleDialog({ open, onOpenChange, role }: RoleDialogProps) {
           </div>
 
           <div className="space-y-3">
-            <div>
-              <h4 className="text-sm font-semibold">Permissions Matrix</h4>
-              <p className="text-xs text-muted-foreground mt-0.5">
-                Configure access for each module. Use the &quot;All&quot; column to toggle all permissions for a row.
-              </p>
+            <div className="flex flex-wrap items-end justify-between gap-3">
+              <div>
+                <h4 className="text-sm font-semibold">Permissions Matrix</h4>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Configure access for each module. Use the &quot;All&quot; column to toggle all permissions for a row.
+                </p>
+              </div>
+              {!lockName && copyable.length > 0 && (
+                <div className="flex items-center gap-2">
+                  {copying ? <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" /> : <Copy className="h-4 w-4 text-muted-foreground" />}
+                  <Select value={copyFrom} onValueChange={(v) => void copyPermissions(v)} disabled={copying}>
+                    <SelectTrigger className="h-9 w-[220px]"><SelectValue placeholder="Copy permissions from…" /></SelectTrigger>
+                    <SelectContent>{copyable.map((r) => <SelectItem key={r._id} value={r._id}>{r.roleName}</SelectItem>)}</SelectContent>
+                  </Select>
+                </div>
+              )}
             </div>
             <Controller
               name="permissions"
