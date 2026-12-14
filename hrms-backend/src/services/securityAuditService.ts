@@ -291,7 +291,7 @@ export class SecurityAuditService {
 
   private async place(a: any, date: string, time: string, why: string, actorId: string, tz: string) {
     a.moves.push({ from: `${a.date} ${a.time}`, to: `${date} ${time}`, why: why.slice(0, 200), byName: await nameOf(actorId), at: new Date() });
-    a.date = date; a.time = time; a.startsAt = zonedTimeToUtc(date, time, tz); a.remindedAt = null;
+    a.date = date; a.time = time; a.startsAt = zonedTimeToUtc(date, time, tz); a.remindedAt = null; a.alertedAt = null;
     await a.save();
     return a.toObject();
   }
@@ -405,6 +405,76 @@ function inOrg<T>(orgId: string, fn: () => Promise<T>): Promise<T> {
 const clock = (tz: string, now: Date) => now.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: tz });
 const longDay = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", timeZone: "UTC" });
 
+const esc = (v: unknown) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
+const rowsHtml = (rows: Array<[string, unknown]>) =>
+  `<table cellpadding="4" style="border-collapse:collapse;font-size:14px">${rows.map(([k, v]) => `<tr><td style="color:#666;padding-right:16px">${esc(k)}</td><td><b>${esc(v || "—")}</b></td></tr>`).join("")}</table>`;
+export const ALERT_BEFORE_MIN = 10;
+
+/**
+ * At an audit's booked time (from 10 min before), once: the employee and device details to the month's auditors,
+ * and a short notice to the machine's user — or, for a shared one, the office's on-site checker (2026-12-14).
+ * Only for a remote check not yet done, and not for times more than an hour gone (a missed one gets rebooked).
+ */
+export async function sendAuditTimeAlerts(orgId: Types.ObjectId, orgName: string, now: Date) {
+  const due = await SecurityAudit.find({
+    organization: orgId, remoteDoneAt: null, alertedAt: null,
+    startsAt: { $lte: new Date(now.getTime() + ALERT_BEFORE_MIN * 60_000), $gte: new Date(now.getTime() - 60 * 60_000) },
+  }).lean<any[]>();
+  let sent = 0;
+  for (const a of due) {
+    const round = await SecurityAuditRound.findById(a.round).select("month minutesPerMachine auditors onsiteCheckers").lean<any>();
+    const asset = await Asset.findById(a.asset).select("serialNumber os assignedTo category").lean<any>();
+    const emp = asset?.assignedTo ? await Employee.findById(asset.assignedTo).select("name employeeCode designation phone email department user").lean<any>() : null;
+    const dept = emp?.department ? (await Department.findById(emp.department).select("name").lean<any>())?.name : a.department;
+    const prev = await SecurityAudit.findOne({ asset: a.asset, round: { $ne: a.round }, date: { $lt: a.date } }).sort({ date: -1 }).select("date result status checks").lean<any>();
+    const prevText = !prev ? "First audit" : prev.status !== "done" && !prev.result ? `Not finished (${prev.date})`
+      : `${prev.result === "pass" ? "Passed" : "Issues"} (${prev.date})${prev.result === "issues" ? ` — ${(prev.checks ?? []).filter((c: any) => c.result === "fail").map((c: any) => AUDIT_CHECKS.find((x) => x.key === c.key)?.label ?? c.key).join(", ")}` : ""}`;
+    const checker = (round?.onsiteCheckers ?? []).find((c: any) => c.office === a.office)?.user ?? null;
+    const what = `${a.kind === "laptop" ? "Laptop" : "PC"} ${a.assetTag}`;
+
+    // Auditors: everything they need for the session.
+    const auditors = await User.find({ _id: { $in: round?.auditors ?? [] } }).select("email name").lean<any[]>();
+    const details = rowsHtml([
+      ["Time", `${longDay(a.date)}, ${a.time} (${round?.minutesPerMachine ?? 30} min)`],
+      ["Employee", emp?.name ?? a.holderName ?? (a.holderName || "Shared")], ["Employee code", emp?.employeeCode], ["Designation", emp?.designation],
+      ["Department", dept], ["Phone", emp?.phone], ["Email", emp?.email],
+      ["Device", `${what} — ${a.assetName}`], ["Serial number", asset?.serialNumber], ["Operating system", asset?.os ? String(asset.os).replace(/^./, (c: string) => c.toUpperCase()) : ""],
+      ["Office / room", [a.office, a.location].filter(Boolean).join(" · ")], ["Last audit", prevText],
+    ]);
+    const checkerName = checker ? (await User.findById(checker).select("name").lean<any>())?.name : "";
+    const to = auditors.map((u) => u.email).filter(Boolean);
+    if (to.length) {
+      await sendMail({
+        to, organization: orgId,
+        subject: `Security audit now: ${what} — ${emp?.name ?? (a.holderName || "shared")} (${a.office}) at ${a.time}`,
+        html: `<p>The security audit of <b>${esc(what)}</b> is due at <b>${esc(a.time)}</b>.</p>${details}`
+          + `${!emp ? `<p>Shared machine — ${checkerName ? `the on-site checker ${esc(checkerName)} has been asked to switch it on.` : "no on-site checker is set for this office."}</p>` : ""}`
+          + `<p>Run the check script in the remote session and attach its report in HRMS → Security Audits.</p><p>— ${esc(orgName)}</p>`,
+      });
+      await notify({ users: round.auditors, kind: "reminder", organization: orgId, href: "/security-audits", title: `Security audit now: ${what} at ${a.time}`, body: `${emp?.name ?? (a.holderName || "Shared")} · ${a.office}` });
+    }
+
+    // The person at the machine.
+    const userId = emp?.user ?? a.holderUser ?? checker;
+    if (userId) {
+      const u = await User.findById(userId).select("email name").lean<any>();
+      const own = !!(emp?.user ?? a.holderUser);
+      if (u?.email) {
+        await sendMail({
+          to: u.email, organization: orgId,
+          subject: `Your ${own ? "" : "shared "}${what} security check starts at ${a.time}`,
+          html: `<p>Hi ${esc(u.name ?? "")},</p><p>The monthly security check of ${own ? "your" : "the shared"} <b>${esc(what)}</b> (${esc(a.assetName)}${a.office ? `, ${esc(a.office)}` : ""}) starts at <b>${esc(a.time)}</b> and takes about ${round?.minutesPerMachine ?? 30} minutes.</p>`
+            + `<p>Please keep it switched on and logged in, save your work, and accept the remote session when the auditor connects.</p><p>— ${esc(orgName)}</p>`,
+        });
+      }
+      await notify({ users: [userId], kind: "reminder", organization: orgId, href: "", title: `Security check of ${own ? "your" : "the shared"} ${what} starts at ${a.time}`, body: "Keep it on and logged in, and accept the remote session." });
+    }
+    await SecurityAudit.updateOne({ _id: a._id }, { $set: { alertedAt: now } });
+    sent++;
+  }
+  return sent;
+}
+
 export async function runSecurityAuditJob(now = new Date()) {
   const orgs = await Organization.find({ status: "active" }).select("_id name settings.timeZone").lean<Array<{ _id: Types.ObjectId; name?: string; settings?: { timeZone?: string } }>>();
   let told = 0, lists = 0;
@@ -412,6 +482,7 @@ export async function runSecurityAuditJob(now = new Date()) {
     await inOrg(String(org._id), async () => {
       const tz = org.settings?.timeZone || "Asia/Dubai";
       const today = todayInTz(tz, now);
+      told += await sendAuditTimeAlerts(org._id, org.name ?? "HRMS", now);
       const hhmm = clock(tz, now);
 
       // The morning list, once a day per plan, from 08:00.

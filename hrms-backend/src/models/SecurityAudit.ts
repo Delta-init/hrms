@@ -108,6 +108,8 @@ const auditSchema = new Schema(
     /** Moved or missed and rebooked: where it was, where it went, why. */
     moves: [{ _id: false, from: String, to: String, why: String, byName: String, at: Date }],
     remindedAt: { type: Date, default: null },
+    /** The audit-time email (employee + device details) to the auditors and the user — once per booked time. */
+    alertedAt: { type: Date, default: null },
     /** The audit's report, screenshots of the antivirus or update screens. */
     files: { type: [fileSchema], default: [] },
     /** The two parts; the audit is done when both are. */
