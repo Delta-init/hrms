@@ -1,7 +1,9 @@
 "use client";
 import { useState } from "react";
 import { motion } from "framer-motion";
-import { Shield, Plus, Pencil, Trash2, Lock, Loader2 } from "lucide-react";
+import { Shield, Plus, Pencil, Trash2, Lock, Loader2, Eye, Copy, Globe } from "lucide-react";
+import { useAllOrganizations } from "@/hooks/useOrganizations";
+import { getActiveOrg } from "@/lib/activeOrg";
 import { useRoles } from "@/hooks/useRoles";
 import { useAuth } from "@/hooks/useAuth";
 import { useTableQuery } from "@/hooks/useTableQuery";
@@ -13,7 +15,7 @@ import { DeleteRoleDialog } from "@/components/roles/DeleteRoleDialog";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
-import { HRMS_MODULES, MODULE_LABELS, type Role } from "@/types";
+import { HRMS_MODULES, MODULE_LABELS, isSharedRole, type Role } from "@/types";
 
 const container = { hidden: {}, show: { transition: { staggerChildren: 0.06 } } };
 const item = {
@@ -29,7 +31,16 @@ function countEnabledModules(role: Role): number {
 }
 
 export default function RolesPage() {
-  const { hasPermission } = useAuth();
+  const { hasPermission, user } = useAuth();
+  const isSuperAdmin = !!(user?.role?.isSystemRole && user.role.roleName === "Super Admin");
+  const [readOnly, setReadOnly] = useState(false);
+  const [copyOf, setCopyOf] = useState<Role | null>(null);
+  // The selected organisation's name, for the copy's suggested name.
+  const canSwitch = isSuperAdmin || hasPermission("orgSwitch", "view");
+  const { data: orgs = [] } = useAllOrganizations(canSwitch);
+  const ownOrg = user?.organization && typeof user.organization === "object" ? user.organization : null;
+  const activeId = typeof window !== "undefined" ? getActiveOrg() : null;
+  const orgName = (canSwitch && activeId ? orgs.find((o) => o._id === activeId)?.name : ownOrg?.name) ?? "";
   const [dialogOpen, setDialogOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [selected, setSelected] = useState<Role | null>(null);
@@ -53,11 +64,19 @@ export default function RolesPage() {
   }
 
   const openCreate = () => {
-    setSelected(null);
+    setSelected(null); setReadOnly(false); setCopyOf(null);
     setDialogOpen(true);
   };
   const openEdit = (role: Role) => {
-    setSelected(role);
+    setSelected(role); setReadOnly(false); setCopyOf(null);
+    setDialogOpen(true);
+  };
+  const openView = (role: Role) => {
+    setSelected(role); setReadOnly(true); setCopyOf(null);
+    setDialogOpen(true);
+  };
+  const openCopy = (role: Role) => {
+    setSelected(null); setReadOnly(false); setCopyOf(role);
     setDialogOpen(true);
   };
   const openDelete = (role: Role) => {
@@ -96,7 +115,10 @@ export default function RolesPage() {
         >
           {roles.map((role) => {
             const enabled = countEnabledModules(role);
-            const isSuperAdmin = role.isSystemRole && role.roleName === "Super Admin";
+            const isSuperAdminRole = role.isSystemRole && role.roleName === "Super Admin";
+            const shared = isSharedRole(role);
+            // Shared roles reach every organisation: only a Super Admin changes them; others look or copy.
+            const mayEdit = canEdit && (!shared || isSuperAdmin);
             return (
               <motion.div key={role._id} variants={item}>
                 <Card className="group flex h-full flex-col p-5 transition-shadow hover:shadow-lg">
@@ -104,12 +126,20 @@ export default function RolesPage() {
                     <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary/10 text-primary ring-1 ring-primary/15">
                       <Shield className="h-5 w-5" />
                     </div>
-                    {role.isSystemRole && (
-                      <Badge variant="secondary" className="gap-1 text-xs">
-                        <Lock className="h-3 w-3" />
-                        System
-                      </Badge>
-                    )}
+                    <div className="flex flex-wrap justify-end gap-1">
+                      {shared && (
+                        <Badge variant="outline" className="gap-1 text-xs" title="Used by every organisation — one change reaches all of them">
+                          <Globe className="h-3 w-3" />
+                          Shared – all organisations
+                        </Badge>
+                      )}
+                      {role.isSystemRole && (
+                        <Badge variant="secondary" className="gap-1 text-xs">
+                          <Lock className="h-3 w-3" />
+                          System
+                        </Badge>
+                      )}
+                    </div>
                   </div>
 
                   <h3 className="text-base font-semibold">{role.roleName}</h3>
@@ -143,9 +173,21 @@ export default function RolesPage() {
                     )}
                   </div>
 
-                  {(canEdit || canDelete) && (
-                    <div className="mt-4 flex gap-2 border-t border-border pt-4">
-                      {canEdit && (
+                  {(canEdit || canDelete || canCreate || canView) && (
+                    <div className="mt-4 flex flex-wrap gap-2 border-t border-border pt-4">
+                      {shared && !mayEdit && (
+                        <Button variant="outline" size="sm" className="flex-1" onClick={() => openView(role)}>
+                          <Eye className="h-3.5 w-3.5" />
+                          View
+                        </Button>
+                      )}
+                      {shared && canCreate && !isSuperAdminRole && (
+                        <Button variant="outline" size="sm" className="flex-1" onClick={() => openCopy(role)} title={`A copy of ${role.roleName} for ${orgName || "this organisation"} only`}>
+                          <Copy className="h-3.5 w-3.5" />
+                          Make a copy{orgName ? ` for ${orgName}` : ""}
+                        </Button>
+                      )}
+                      {mayEdit && (
                         <Button
                           variant="outline"
                           size="sm"
@@ -156,7 +198,7 @@ export default function RolesPage() {
                           Edit
                         </Button>
                       )}
-                      {canDelete && !isSuperAdmin && !role.isSystemRole && (
+                      {canDelete && !isSuperAdminRole && !role.isSystemRole && !shared && (
                         <Button
                           variant="outline"
                           size="sm"
@@ -181,7 +223,7 @@ export default function RolesPage() {
         </Card>
       )}
 
-      <RoleDialog open={dialogOpen} onOpenChange={setDialogOpen} role={selected} />
+      <RoleDialog open={dialogOpen} onOpenChange={setDialogOpen} role={selected} readOnly={readOnly} copyOf={copyOf} orgName={orgName} />
       <DeleteRoleDialog open={deleteOpen} onOpenChange={setDeleteOpen} role={selected} />
     </div>
   );

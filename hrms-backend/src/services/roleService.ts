@@ -4,7 +4,7 @@ import type { CreateRoleInput, UpdateRoleInput } from "../validations/roleValida
 import type { PaginationQuery } from "../types/index.js";
 import { buildPagination } from "../utils/response.js";
 import { searchRegex, parsePagination } from "../utils/query.js";
-import { getOrgId } from "../utils/orgContext.js";
+import { getOrgId, isSuperAdmin } from "../utils/orgContext.js";
 
 /**
  * Roles a tenant may see: the shared built-ins plus its own.
@@ -85,8 +85,16 @@ export class RoleService {
     // Ownership, not visibility: a tenant can see the built-ins but editing one
     // would rewrite permissions for every tenant on the platform. 404 rather
     // than 403 so this doesn't confirm another tenant's role exists.
-    const role = await Role.findOne({ _id: id, organization: getOrgId() });
+    //
+    // Exception (2026-12-14): a Super Admin may edit a shared role from whichever organisation is selected —
+    // the switcher always has one, so this is the only way a shared role can be changed at all. The window
+    // warns that the change reaches every organisation.
+    const orgId = getOrgId();
+    const role = await Role.findOne({ _id: id, ...(isSuperAdmin() ? { organization: { $in: [null, orgId] } } : { organization: orgId }) });
     if (!role) {
+      if (await Role.exists({ _id: id, ...visibleRoles(), organization: null })) {
+        throw Object.assign(new Error("This role is shared by all organisations, so only a Super Admin can change it. Use “Make a copy for this organisation” to have your own version."), { statusCode: 403 });
+      }
       throw Object.assign(new Error("Role not found"), { statusCode: 404 });
     }
 

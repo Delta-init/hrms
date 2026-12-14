@@ -24,7 +24,7 @@ import {
 } from "@/lib/validations/roleSchema";
 import { useCreateRole, useUpdateRole, useRolesSimple } from "@/hooks/useRoles";
 import type { ApiResponse, Role, PermissionsMap } from "@/types";
-import { HRMS_MODULES } from "@/types";
+import { HRMS_MODULES, isSharedRole } from "@/types";
 
 const defaultPermissions: PermissionsMap = Object.fromEntries(
   HRMS_MODULES.map((mod) => [
@@ -37,10 +37,17 @@ interface RoleDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   role?: Role | null;
+  /** Look only — a shared role seen from inside an organisation by someone who can't change it. */
+  readOnly?: boolean;
+  /** Create a new role filled from this one ("Make a copy for this organisation"). */
+  copyOf?: Role | null;
+  /** The organisation name for the copy's suggested name. */
+  orgName?: string;
 }
 
-export function RoleDialog({ open, onOpenChange, role }: RoleDialogProps) {
+export function RoleDialog({ open, onOpenChange, role, readOnly = false, copyOf = null, orgName = "" }: RoleDialogProps) {
   const isEditing = !!role;
+  const sharedEdit = isEditing && !readOnly && isSharedRole(role!);
   const { mutate: createRole, isPending: creating } = useCreateRole();
   const { mutate: updateRole, isPending: updating } = useUpdateRole();
   const isPending = creating || updating;
@@ -69,11 +76,17 @@ export function RoleDialog({ open, onOpenChange, role }: RoleDialogProps) {
           description: role.description ?? "",
           permissions: { ...defaultPermissions, ...role.permissions },
         });
+      } else if (copyOf) {
+        reset({
+          roleName: `${copyOf.roleName}${orgName ? ` (${orgName})` : " (copy)"}`,
+          description: copyOf.description ?? "",
+          permissions: { ...defaultPermissions, ...copyOf.permissions },
+        });
       } else {
         reset({ roleName: "", description: "", permissions: defaultPermissions });
       }
     }
-  }, [open, role, reset]);
+  }, [open, role, copyOf, orgName, reset]);
 
   // Copy permissions from another role (2026-12-14): fills the ticks only — nothing is saved until Create / Save.
   const { data: allRoles = [] } = useRolesSimple();
@@ -115,10 +128,17 @@ export function RoleDialog({ open, onOpenChange, role }: RoleDialogProps) {
     <ResponsiveDialog open={open} onOpenChange={onOpenChange}>
       <ResponsiveDialogContent desktopClassName="max-w-4xl max-h-[90vh] overflow-y-auto">
         <ResponsiveDialogHeader>
-          <ResponsiveDialogTitle>{isEditing ? "Edit Role" : "Create New Role"}</ResponsiveDialogTitle>
+          <ResponsiveDialogTitle>{readOnly ? role?.roleName : isEditing ? "Edit Role" : copyOf ? `Copy of ${copyOf.roleName}` : "Create New Role"}</ResponsiveDialogTitle>
           <ResponsiveDialogDescription>
-            Configure role name and set granular permissions for each module.
+            {readOnly ? "A shared role used by every organisation. Only a Super Admin can change it — make a copy to have your own version."
+              : copyOf ? `A new role for ${orgName || "this organisation"} only, starting with ${copyOf.roleName}'s permissions. People stay on ${copyOf.roleName} until you move them on the Users page.`
+              : "Configure role name and set granular permissions for each module."}
           </ResponsiveDialogDescription>
+          {sharedEdit && (
+            <p className="mt-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
+              Shared role: changes apply to <b>every organisation</b> that uses it, not just the one selected.
+            </p>
+          )}
         </ResponsiveDialogHeader>
 
         <form onSubmit={handleSubmit(onSubmit)} className="space-y-6 px-4 sm:px-0">
@@ -129,7 +149,7 @@ export function RoleDialog({ open, onOpenChange, role }: RoleDialogProps) {
                 id="roleName"
                 placeholder="e.g. HR Manager"
                 {...register("roleName")}
-                disabled={lockName}
+                disabled={lockName || readOnly}
               />
               {errors.roleName && (
                 <p className="text-xs text-destructive">{errors.roleName.message}</p>
@@ -142,6 +162,7 @@ export function RoleDialog({ open, onOpenChange, role }: RoleDialogProps) {
                 id="description"
                 placeholder="Brief description of this role"
                 {...register("description")}
+                disabled={readOnly}
               />
             </div>
           </div>
@@ -154,7 +175,7 @@ export function RoleDialog({ open, onOpenChange, role }: RoleDialogProps) {
                   Configure access for each module. Use the &quot;All&quot; column to toggle all permissions for a row.
                 </p>
               </div>
-              {!lockName && copyable.length > 0 && (
+              {!lockName && !readOnly && copyable.length > 0 && (
                 <div className="flex items-center gap-2">
                   {copying ? <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" /> : <Copy className="h-4 w-4 text-muted-foreground" />}
                   <Select value={copyFrom} onValueChange={(v) => void copyPermissions(v)} disabled={copying}>
@@ -171,7 +192,7 @@ export function RoleDialog({ open, onOpenChange, role }: RoleDialogProps) {
                 <PermissionMatrix
                   value={(field.value as PermissionsMap) ?? defaultPermissions}
                   onChange={field.onChange}
-                  disabled={lockName}
+                  disabled={lockName || readOnly}
                 />
               )}
             />
@@ -179,12 +200,14 @@ export function RoleDialog({ open, onOpenChange, role }: RoleDialogProps) {
 
           <ResponsiveDialogFooter>
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
-              Cancel
+              {readOnly ? "Close" : "Cancel"}
             </Button>
-            <Button type="submit" disabled={isPending}>
-              {isPending && <Loader2 className="h-4 w-4 animate-spin" />}
-              {isEditing ? "Save Changes" : "Create Role"}
-            </Button>
+            {!readOnly && (
+              <Button type="submit" disabled={isPending}>
+                {isPending && <Loader2 className="h-4 w-4 animate-spin" />}
+                {isEditing ? (sharedEdit ? "Save for every organisation" : "Save Changes") : "Create Role"}
+              </Button>
+            )}
           </ResponsiveDialogFooter>
         </form>
       </ResponsiveDialogContent>

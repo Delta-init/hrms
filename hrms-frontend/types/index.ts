@@ -173,9 +173,12 @@ export interface Role {
   description?: string;
   permissions: PermissionsMap;
   isSystemRole: boolean;
+  /** null / missing = shared by every organisation (2026-12-14: badge, copy, Super Admin-only edit). */
+  organization?: string | { _id: string; name?: string } | null;
   createdAt: string;
   updatedAt: string;
 }
+export const isSharedRole = (r: Pick<Role, "organization">) => !r.organization;
 
 export type RoleSimple = Pick<Role, "_id" | "roleName" | "description" | "isSystemRole">;
 
