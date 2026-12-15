@@ -10,6 +10,8 @@ import { scoped, orgFilter, getOrgId } from "../utils/orgContext.js";
 import { searchRegex, parsePagination } from "../utils/query.js";
 import { localDayKey, DEFAULT_SCHEDULE } from "../utils/schedule.js";
 import { departmentsHeadedBy } from "./departmentHeadService.js";
+import { User } from "../models/User.js";
+import { Role } from "../models/Role.js";
 
 const POP = [
   { path: "leader", select: "name email employeeCode" },
@@ -227,6 +229,22 @@ export class DepartmentService {
    * something worth linking to — a head with no base `departments` permission
    * still needs to know their own department's id to reach its page at all.
    */
+  /**
+   * Logins from other organisations whose role may switch organisations (2026-12-15) — so a department here can
+   * be headed by, say, a Dubai manager who works in this org by switching to it. Super Admin accounts are left out.
+   */
+  async otherOrgSwitchers() {
+    const here = getOrgId();
+    if (!here) return [];
+    const roles = await Role.find({ "permissions.orgSwitch.view": true, roleName: { $ne: "Super Admin" } }).select("_id").lean();
+    if (!roles.length) return [];
+    const users = await User.find({ role: { $in: roles.map((r) => r._id) }, organization: { $nin: [here, null] }, status: "active" })
+      .select("name email organization").sort({ name: 1 }).lean<Array<{ _id: unknown; name: string; email: string; organization: unknown }>>();
+    const orgs = await Organization.find({ _id: { $in: [...new Set(users.map((u) => String(u.organization)))] } }).select("name").lean<Array<{ _id: unknown; name: string }>>();
+    const orgName = new Map(orgs.map((o) => [String(o._id), o.name]));
+    return users.map((u) => ({ _id: String(u._id), name: u.name, email: u.email, orgName: orgName.get(String(u.organization)) ?? "" }));
+  }
+
   async mine(userId: string) {
     const ids = await departmentsHeadedBy(userId);
     if (!ids.length) return [];

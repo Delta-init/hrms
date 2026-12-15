@@ -14,7 +14,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { departmentFormSchema, type DepartmentFormValues } from "@/lib/validations/departmentSchema";
-import { useCreateDepartment, useUpdateDepartment } from "@/hooks/useDepartments";
+import { useCreateDepartment, useOtherOrgPeople, useUpdateDepartment } from "@/hooks/useDepartments";
 import { useEmployees } from "@/hooks/useEmployees";
 import { useUsers } from "@/hooks/useUsers";
 import { PersonPicker, type PickerPerson, type BlockedReason } from "@/components/departments/PersonPicker";
@@ -58,6 +58,8 @@ export function DepartmentDialog({ open, onOpenChange, department }: Props) {
   // handed 100 silently dropped three of the hundred and three logins, and the
   // picker had no way to know it was showing an incomplete list.
   const { data: usersData } = useUsers({ limit: "100" });
+  // Managers in other organisations who can switch to this one may head or join it too (2026-12-15).
+  const { data: otherOrgPeople } = useOtherOrgPeople(open);
   const { mutate: create, isPending: creating } = useCreateDepartment();
   const { mutate: update, isPending: updating } = useUpdateDepartment();
   const isPending = creating || updating;
@@ -85,8 +87,12 @@ export function DepartmentDialog({ open, onOpenChange, department }: Props) {
       key: keyOf("User", u._id), kind: "User" as const, id: u._id,
       label: u.name, sub: u.email, ...deptOf(empByUserId.get(u._id)?.department),
     }));
-    return [...emps, ...usrs];
-  }, [empData, usersData]);
+    const others = (otherOrgPeople ?? []).map((u) => ({
+      key: keyOf("User", u._id), kind: "User" as const, id: u._id,
+      label: u.name, sub: `${u.email}${u.orgName ? ` · ${u.orgName}` : ""}`, deptId: null, deptName: null,
+    }));
+    return [...emps, ...usrs, ...others];
+  }, [empData, usersData, otherOrgPeople]);
   const byKey = useMemo(() => Object.fromEntries(people.map((p) => [p.key, p])), [people]);
 
   /**

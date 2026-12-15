@@ -38,6 +38,16 @@ export const useDepartmentsSimple = (options?: { enabled?: boolean }) =>
  * lets the sidebar decide whether to show a head their own department without
  * needing the `departments` permission to ask the question in the first place.
  */
+/** People from other organisations whose role can switch to this one — for the head/member pickers (2026-12-15). */
+export const useOtherOrgPeople = (enabled = true) =>
+  useQuery({
+    queryKey: [...KEY, "other-org-people"],
+    queryFn: async () =>
+      (await api.get<ApiResponse<Array<{ _id: string; name: string; email: string; orgName: string }>>>("/departments/other-org-people")).data.data ?? [],
+    enabled,
+    staleTime: 5 * 60 * 1000,
+  });
+
 export const useMyDepartments = () =>
   useQuery({
     queryKey: [...KEY, "mine"],

@@ -1,7 +1,7 @@
 import { Router } from "express";
 import {
   createDepartment, getDepartments, getAllDepartmentsSimple, getMyDepartments,
-  getDepartmentById, getDepartmentReport, updateDepartment, deleteDepartment, getDepartmentEmployees,
+  getDepartmentById, getDepartmentReport, updateDepartment, deleteDepartment, getDepartmentEmployees, getOtherOrgSwitchers,
 } from "../controllers/departmentController.js";
 import { authenticate } from "../middleware/auth.js";
 import { checkPermission, checkPermissionOrHeadsDepartment } from "../middleware/permissions.js";
@@ -14,6 +14,8 @@ router.use(authenticate);
 router.get("/mine", getMyDepartments);
 
 router.get("/all", checkPermission("departments", "view"), getAllDepartmentsSimple);
+// For the head/co-head/member pickers: people from other orgs who can switch to this one (2026-12-15).
+router.get("/other-org-people", checkPermission("departments", "view"), getOtherOrgSwitchers);
 router.get("/", checkPermission("departments", "view"), getDepartments);
 router.post("/", checkPermission("departments", "create"), createDepartment);
 // The permission, or heading this specific department — a head can open their

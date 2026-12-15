@@ -22,6 +22,11 @@ export const getDepartments = async (req: AuthenticatedRequest, res: Response, n
   } catch (error) { next(error); }
 };
 
+export const getOtherOrgSwitchers = async (_req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
+  try { sendSuccess(res, "People from other organisations", await service.otherOrgSwitchers()); }
+  catch (error) { next(error); }
+};
+
 export const getAllDepartmentsSimple = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
   try {
     sendSuccess(res, "Departments retrieved successfully", await service.listSimple());
