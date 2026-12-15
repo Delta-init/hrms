@@ -110,7 +110,7 @@ export function EmployeeResignation({ employee }: Props) {
             {current.status === "accepted" && canApprove && (
               <Button size="sm" onClick={() => setRelieveTarget(current)}><UserMinus className="h-4 w-4" />Relieve</Button>
             )}
-            {canEdit && (current.status === "pending" || current.status === "accepted") && !current.settlement?.settled && (
+            {canEdit && (current.status === "pending" || current.status === "accepted" || current.status === "relieved") && !current.settlement?.settled && (
               <Button size="sm" variant="outline" onClick={() => setEditTarget(current)}><Pencil className="h-4 w-4" />Edit</Button>
             )}
             {canEdit && (
@@ -148,7 +148,9 @@ export function EmployeeResignation({ employee }: Props) {
                   <span className={cn("inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium", statusStyles[r.status])}>
                     {RESIGNATION_STATUS_LABELS[r.status]}
                   </span>
-                  {canDelete && <Button size="icon" variant="ghost" className="ml-auto h-7 w-7 text-destructive" onClick={() => setDeleteTarget(r)}><Trash2 className="h-4 w-4" /></Button>}
+                  {/* Relieved but not settled: still correctable (2026-12-15). */}
+                  {canEdit && r.status === "relieved" && !r.settlement?.settled && <Button size="sm" variant="outline" className="ml-auto h-7" onClick={() => setEditTarget(r)}><Pencil className="h-3.5 w-3.5" />Edit</Button>}
+                  {canDelete && <Button size="icon" variant="ghost" className={cn("h-7 w-7 text-destructive", !(canEdit && r.status === "relieved" && !r.settlement?.settled) && "ml-auto")} onClick={() => setDeleteTarget(r)}><Trash2 className="h-4 w-4" /></Button>}
                 </div>
                 {detail(r)}
               </Card>

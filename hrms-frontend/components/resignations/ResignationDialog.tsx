@@ -123,7 +123,7 @@ export function ResignationDialog({ open, onOpenChange, employee: lockedProp, ed
     }
     create({ ...data, reason: data.reason || undefined }, { onSuccess: () => onOpenChange(false) });
   };
-  const needsNote = editing?.status === "accepted";
+  const needsNote = editing?.status === "accepted" || editing?.status === "relieved";
 
   return (
     <ResponsiveDialog open={open} onOpenChange={onOpenChange}>
@@ -206,7 +206,7 @@ export function ResignationDialog({ open, onOpenChange, employee: lockedProp, ed
             <div className="space-y-1.5">
               <Label htmlFor="editNote">Why the change{needsNote ? " *" : ""}</Label>
               <Textarea id="editNote" rows={2} placeholder={needsNote ? "Needed once the resignation is accepted" : "Optional"} value={editNote} onChange={(e) => setEditNote(e.target.value)} />
-              {needsNote && editing.status === "accepted" && <p className="text-[11px] text-muted-foreground">Changing the last working day also changes when they are relieved.</p>}
+              {needsNote && <p className="text-[11px] text-muted-foreground">Changing the last working day also changes when they are relieved.</p>}
             </div>
           )}
 

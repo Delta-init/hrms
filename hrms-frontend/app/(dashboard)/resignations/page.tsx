@@ -109,7 +109,7 @@ export default function ResignationsPage() {
         <DropdownMenu>
           <DropdownMenuTrigger asChild><Button variant="ghost" size="icon" className="h-8 w-8"><MoreHorizontal className="h-4 w-4" /></Button></DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            {(r.status === "pending" || r.status === "accepted") && !r.settlement?.settled && canEdit && <DropdownMenuItem onClick={() => setEditTarget(r)} className="cursor-pointer"><Pencil className="mr-2 h-4 w-4" />Edit</DropdownMenuItem>}
+            {(r.status === "pending" || r.status === "accepted" || r.status === "relieved") && !r.settlement?.settled && canEdit && <DropdownMenuItem onClick={() => setEditTarget(r)} className="cursor-pointer"><Pencil className="mr-2 h-4 w-4" />Edit</DropdownMenuItem>}
             {r.status === "pending" && canApprove && <DropdownMenuItem onClick={() => setReviewTarget({ r, action: "approved" })} className="cursor-pointer text-emerald-600 focus:text-emerald-600"><Check className="mr-2 h-4 w-4" />Accept</DropdownMenuItem>}
             {r.status === "pending" && canApprove && <DropdownMenuItem onClick={() => setReviewTarget({ r, action: "rejected" })} className="cursor-pointer text-red-600 focus:text-red-600"><X className="mr-2 h-4 w-4" />Reject</DropdownMenuItem>}
             {r.status === "accepted" && canApprove && <DropdownMenuItem onClick={() => setRelieveTarget(r)} className="cursor-pointer"><UserMinus className="mr-2 h-4 w-4" />Relieve now</DropdownMenuItem>}

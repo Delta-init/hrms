@@ -136,13 +136,14 @@ export class ResignationService {
 
   /**
    * Edit the details. Pending, or accepted while the person serves notice (2026-12-09: "once I submit it I can't
-   * edit it again"); not once they're relieved, rejected or withdrawn, nor once the settlement is settled.
+   * edit it again"); relieved too since 2026-12-15 (HR finishes the exit checklist first, then finds a mistake).
+   * Not once rejected or withdrawn, nor once the settlement is settled.
    * Every edit is written down with what changed; once accepted it needs a reason.
    */
   async update(id: string, input: UpdateResignationInput, actorId?: string) {
     const record = await Resignation.findOne(scoped({ _id: id }));
     if (!record) throw Object.assign(new Error("Resignation not found"), { statusCode: 404 });
-    if (record.status !== "pending" && record.status !== "accepted") {
+    if (record.status !== "pending" && record.status !== "accepted" && record.status !== "relieved") {
       throw Object.assign(new Error(`A ${record.status} resignation can't be edited`), { statusCode: 400 });
     }
     if (record.settlement?.settled) {
@@ -150,10 +151,13 @@ export class ResignationService {
     }
     const { editNote, ...fields } = input;
     const note = (editNote ?? "").trim();
-    if (record.status === "accepted" && note.length < 3) {
+    if ((record.status === "accepted" || record.status === "relieved") && note.length < 3) {
       throw Object.assign(new Error("Say why it's being changed"), { statusCode: 400 });
     }
     const ymd = (d: unknown) => (d ? new Date(d as string).toISOString().slice(0, 10) : "—");
+    const lwdBefore = record.lastWorkingDay ? new Date(record.lastWorkingDay).getTime() : null;
+    const leavingFollowedLwd = !record.leavingDate || (lwdBefore !== null && new Date(record.leavingDate).getTime() === lwdBefore);
+    const typeBefore = record.resignationType;
     const before = {
       type: record.resignationType, date: ymd(record.resignationDate), notice: record.noticeRequired ? `${record.noticePeriodDays} days` : "none",
       lwd: ymd(record.lastWorkingDay), reason: record.reason ?? "",
@@ -180,7 +184,15 @@ export class ResignationService {
       const who = actorId ? await User.findById(actorId).select("name").lean<{ name?: string } | null>() : null;
       record.edits = [...(record.edits ?? []), { at: new Date(), by: (actorId ?? null) as never, byName: who?.name ?? "", changes, note }] as never;
     }
+    // Already gone: the leaving date follows a corrected last working day (unless it was set apart in exit
+    // details), and a corrected type changes what the employee is recorded as (resigned / terminated).
+    if (record.status === "relieved") {
+      if (leavingFollowedLwd && record.lastWorkingDay) record.leavingDate = record.lastWorkingDay;
+    }
     await record.save();
+    if (record.status === "relieved" && record.resignationType !== typeBefore) {
+      await Employee.findByIdAndUpdate(record.employee, { status: exitStatusFor(record.resignationType) });
+    }
     return Resignation.findById(id).populate(POP);
   }
 
