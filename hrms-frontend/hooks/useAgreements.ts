@@ -78,7 +78,7 @@ export const useUploadTemplate = () => {
     mutationFn: async ({ file, kind, variant }: { file: File; kind: string; variant: string }) => {
       const fd = new FormData();
       fd.append("file", file); fd.append("kind", kind); fd.append("variant", variant);
-      return (await api.post<ApiResponse<unknown>>("/agreements/templates", fd)).data;
+      return (await api.post<ApiResponse<unknown>>("/agreements/templates", fd, { headers: { "Content-Type": "multipart/form-data" } })).data;
     },
     onSuccess: (r) => { qc.invalidateQueries({ queryKey: ["agreements"] }); toast.success(r.message ?? "Uploaded"); },
     onError: (e) => toast.error(errMsg(e, "Upload failed")),
@@ -91,7 +91,7 @@ export const useUploadInductionVideo = () => {
     mutationFn: async (file: File) => {
       const fd = new FormData();
       fd.append("file", file);
-      return (await api.post<ApiResponse<unknown>>("/agreements/induction/video", fd)).data;
+      return (await api.post<ApiResponse<unknown>>("/agreements/induction/video", fd, { headers: { "Content-Type": "multipart/form-data" } })).data;
     },
     onSuccess: (r) => { qc.invalidateQueries({ queryKey: ["agreements"] }); toast.success(r.message ?? "Uploaded"); },
     onError: (e) => toast.error(errMsg(e, "Upload failed")),
