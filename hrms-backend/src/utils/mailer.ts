@@ -56,6 +56,38 @@ async function orgConfig(orgId: unknown): Promise<SmtpConfig | null> {
   };
 }
 
+/**
+ * The display name in an organisation's "From address", e.g. "Delta HRMS - Banglore" or
+ * "Delta HRMS - Banglore <x@y.com>" → "Delta HRMS - Banglore". Empty when there is none.
+ */
+export function senderName(mailFrom: string | undefined | null): string {
+  const raw = String(mailFrom ?? "").trim();
+  if (!raw) return "";
+  const name = raw.includes("<") ? raw.slice(0, raw.indexOf("<")) : (raw.includes("@") ? "" : raw);
+  return name.trim().replace(/^"+|"+$/g, "").replace(/"/g, "").trim();
+}
+
+/** The address part of a From line: "HRMS <a@b.com>" → "a@b.com", "a@b.com" → "a@b.com". */
+function addressOf(from: string): string {
+  const m = from.match(/<([^>]+)>/);
+  return (m ? m[1] : from).trim();
+}
+
+/**
+ * The organisation's own SMTP when it has one; otherwise the shared one — sent under the organisation's own
+ * name when its "From address" gives one (2026-12-15: Bangalore mails as "Delta HRMS - Banglore"). Only the
+ * name changes; the address stays the shared account's, which Gmail would otherwise rewrite or flag.
+ */
+async function configFor(orgId: unknown): Promise<SmtpConfig | null> {
+  const own = await orgConfig(orgId);
+  if (own) return own;
+  const shared = envConfig();
+  if (!shared || !orgId) return shared;
+  const org = await Organization.findById(orgId).select("settings.mailFrom").lean<{ settings?: { mailFrom?: string } } | null>();
+  const name = senderName(org?.settings?.mailFrom);
+  return name ? { ...shared, from: `"${name}" <${addressOf(shared.from)}>` } : shared;
+}
+
 function transportFor(cfg: SmtpConfig): Transporter {
   const key = `${cfg.host}:${cfg.port}:${cfg.secure}:${cfg.user}`;
   let t = transports.get(key);
@@ -126,7 +158,7 @@ export async function sendMail(input: MailInput): Promise<boolean> {
     try { scopedOrg = getOrgId(); } catch { scopedOrg = null; }
   }
 
-  const cfg = (await orgConfig(scopedOrg)) ?? envConfig();
+  const cfg = await configFor(scopedOrg);
   if (!cfg) {
     if (!warnedNoConfig) {
       warnedNoConfig = true;
@@ -170,7 +202,7 @@ export async function sendMailDetailed(input: DetailedMailInput): Promise<{ sent
   if (scopedOrg === undefined) {
     try { scopedOrg = getOrgId(); } catch { scopedOrg = null; }
   }
-  const cfg = (await orgConfig(scopedOrg)) ?? envConfig();
+  const cfg = await configFor(scopedOrg);
   if (!cfg) {
     logEmail(input, scopedOrg, recipients, "not_sent", { reason: "Email isn't set up for this organisation" });
     return { sent: false, reason: "Email isn't set up for this organisation — add SMTP in Settings" };
@@ -193,7 +225,7 @@ export async function sendMailDetailed(input: DetailedMailInput): Promise<{ sent
 
 /** The SMTP mailbox's own address — where a plus-addressed reply lands. */
 export async function mailboxAddress(orgId: unknown): Promise<string | null> {
-  const cfg = (await orgConfig(orgId)) ?? envConfig();
+  const cfg = await configFor(orgId);
   return cfg?.user && cfg.user.includes("@") ? cfg.user : null;
 }
 
@@ -203,7 +235,7 @@ export async function mailboxAddress(orgId: unknown): Promise<string | null> {
  * when there is no SMTP to start from.
  */
 export async function imapConfig(orgId: unknown): Promise<{ host: string; port: number; user: string; pass: string } | null> {
-  const cfg = (await orgConfig(orgId)) ?? envConfig();
+  const cfg = await configFor(orgId);
   if (!cfg) return null;
   const host = cfg.host.replace(/^smtp\./i, "imap.");
   return { host, port: 993, user: cfg.user, pass: cfg.pass };
