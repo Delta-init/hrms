@@ -45,6 +45,8 @@ export const useOtherOrgPeople = (enabled = true) =>
     queryFn: async () =>
       (await api.get<ApiResponse<Array<{ _id: string; name: string; email: string; orgName: string }>>>("/departments/other-org-people")).data.data ?? [],
     enabled,
+    // Not everyone who sees a people picker may read it; a refusal just means no extra names.
+    retry: false,
     staleTime: 5 * 60 * 1000,
   });
 

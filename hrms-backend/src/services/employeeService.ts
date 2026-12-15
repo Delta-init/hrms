@@ -10,6 +10,7 @@ import type { CreateEmployeeInput, UpdateEmployeeInput, UpdateMyProfileInput, Cr
 import type { PaginationQuery } from "../types/index.js";
 import { buildPagination } from "../utils/response.js";
 import { scoped, orgFilter, getOrgId } from "../utils/orgContext.js";
+import { otherOrgSwitcher } from "./reportingManager.js";
 import { sendMail } from "../utils/mailer.js";
 import { env } from "../config/env.js";
 import { searchRegex, parsePagination } from "../utils/query.js";
@@ -286,6 +287,9 @@ export class EmployeeService {
    * onto anyone, a loop is one gesture away rather than a rare typo.
    */
   private async assertValidManager(employeeId: string, managerRef: string, kind: "Employee" | "User") {
+    // A manager from another organisation who can switch to this one (2026-12-15): no employee here, so no
+    // loop is possible through this org's chart.
+    if (kind === "User" && !(await Employee.exists(scoped({ user: managerRef }))) && (await otherOrgSwitcher(managerRef))) return;
     // A login account is resolved to the employee behind it; the chart is
     // employee-to-employee, so an unlinked account can't be a chart parent.
     const manager = kind === "User"

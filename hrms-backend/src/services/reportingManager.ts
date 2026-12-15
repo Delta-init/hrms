@@ -1,5 +1,21 @@
 import { Employee } from "../models/Employee.js";
-import { orgFilter } from "../utils/orgContext.js";
+import { orgFilter, getOrgId } from "../utils/orgContext.js";
+
+/**
+ * A login from another organisation whose role may switch organisations (not Super Admin) — someone who can be a
+ * department head or reporting manager here though they are not on this org's staff (2026-12-15). Null otherwise.
+ */
+export async function otherOrgSwitcher(userId: unknown) {
+  const here = getOrgId();
+  if (!here || !userId) return null;
+  const { User } = await import("../models/User.js");
+  const { Role } = await import("../models/Role.js");
+  const u = await User.findOne({ _id: userId, status: "active", organization: { $nin: [here, null] } })
+    .select("name email role").lean<{ _id: unknown; name?: string; email?: string; role?: unknown } | null>();
+  if (!u?.role) return null;
+  const ok = await Role.exists({ _id: u.role, "permissions.orgSwitch.view": true, roleName: { $ne: "Super Admin" } });
+  return ok ? u : null;
+}
 
 /**
  * The login account of somebody's reporting manager.
@@ -30,6 +46,8 @@ export async function reportingManagerUserId(userId: unknown): Promise<string | 
 /** Name and email of a manager, for the escalation notice. */
 export async function managerContact(userId: string) {
   const { User } = await import("../models/User.js");
-  return User.findOne({ ...orgFilter(), _id: userId })
+  const here = await User.findOne({ ...orgFilter(), _id: userId })
     .select("name email").lean<{ _id: unknown; name?: string; email?: string } | null>();
+  // A manager from another organisation (2026-12-15) is still told.
+  return here ?? otherOrgSwitcher(userId);
 }

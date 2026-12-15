@@ -4,7 +4,8 @@ import {
   getDepartmentById, getDepartmentReport, updateDepartment, deleteDepartment, getDepartmentEmployees, getOtherOrgSwitchers,
 } from "../controllers/departmentController.js";
 import { authenticate } from "../middleware/auth.js";
-import { checkPermission, checkPermissionOrHeadsDepartment } from "../middleware/permissions.js";
+import { checkPermission, checkPermissionOrHeadsDepartment, hasPermission } from "../middleware/permissions.js";
+import type { AuthenticatedRequest } from "../types/index.js";
 
 const router = Router();
 router.use(authenticate);
@@ -15,7 +16,12 @@ router.get("/mine", getMyDepartments);
 
 router.get("/all", checkPermission("departments", "view"), getAllDepartmentsSimple);
 // For the head/co-head/member pickers: people from other orgs who can switch to this one (2026-12-15).
-router.get("/other-org-people", checkPermission("departments", "view"), getOtherOrgSwitchers);
+// Also for "Reporting to" on an employee, so employee editors may read it too.
+router.get("/other-org-people", (req, res, next) => {
+  const role = (req as AuthenticatedRequest).user?.role;
+  if (hasPermission(role, "departments", "view") || hasPermission(role, "employees", "edit")) return next();
+  res.status(403).json({ success: false, message: "You do not have permission to do this" });
+}, getOtherOrgSwitchers);
 router.get("/", checkPermission("departments", "view"), getDepartments);
 router.post("/", checkPermission("departments", "create"), createDepartment);
 // The permission, or heading this specific department — a head can open their

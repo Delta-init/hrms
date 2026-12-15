@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { useEmployees } from "@/hooks/useEmployees";
 import { useUsers } from "@/hooks/useUsers";
-import { useDepartments } from "@/hooks/useDepartments";
+import { useDepartments, useOtherOrgPeople } from "@/hooks/useDepartments";
 import { useWorkSchedules } from "@/hooks/useWorkSchedules";
 import { useSalaryStructures } from "@/hooks/useSalaryStructures";
 import { useLetterTemplates } from "@/hooks/useLetters";
@@ -240,12 +240,18 @@ export function ManagerSelect({
   const q: Record<string, string> = debounced ? { search: debounced } : {};
   const { data: empData, isFetching: loadingEmps } = useEmployees({ limit: PAGE, excludeTerminated: "true", ...q });
   const { data: userData, isFetching: loadingUsers } = useUsers({ limit: PAGE, ...q });
+  // Managers in other organisations who can switch to this one (2026-12-15).
+  const { data: otherOrg = [] } = useOtherOrgPeople();
+  const needle = debounced.trim().toLowerCase();
 
   const options = apply([
     ...(empData?.data ?? [])
       .filter((e) => e._id !== excludeEmployeeId)
       .map((e) => ({ value: `Employee:${e._id}`, label: e.name, sub: e.employeeCode })),
     ...(userData?.data ?? []).map((u) => ({ value: `User:${u._id}`, label: u.name, sub: `${u.email} · user` })),
+    ...otherOrg
+      .filter((u) => !needle || u.name.toLowerCase().includes(needle) || u.email.toLowerCase().includes(needle))
+      .map((u) => ({ value: `User:${u._id}`, label: u.name, sub: `${u.email}${u.orgName ? ` · ${u.orgName}` : ""}` })),
   ]);
 
   return (
