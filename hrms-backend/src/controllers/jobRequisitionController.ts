@@ -25,7 +25,11 @@ export const createRequisition = async (req: AuthenticatedRequest, res: Response
   try {
     const parsed = createRequisitionSchema.safeParse(req.body);
     if (!parsed.success) { sendError(res, "Validation failed", 400, parsed.error.flatten().fieldErrors); return; }
-    const record = await service.create(parsed.data, req.user!.userId, !!headOnly(req, "create"));
+    // A team head may raise it for another organisation (2026-12-15).
+    const target = parsed.data.organization ? String(parsed.data.organization) : null;
+    const record = target && target !== getOrgId()
+      ? await service.createForOtherOrg(parsed.data, req.user!.userId, target)
+      : await service.create(parsed.data, req.user!.userId, !!headOnly(req, "create"));
     sendSuccess(res, "Requisition raised", record, 201);
   } catch (error) { next(error); }
 };
@@ -127,6 +131,11 @@ export const getHiringWorkflowState = async (_req: AuthenticatedRequest, res: Re
 };
 
 /** Who a department head could be replacing — their own departments' people. */
+export const getOtherOrgs = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
+  try { sendSuccess(res, "Other organisations", await service.otherOrgsFor(req.user!.userId)); }
+  catch (error) { next(error); }
+};
+
 export const getReplaceable = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
   try { sendSuccess(res, "Replaceable employees", await service.replaceableFor(req.user!.userId)); }
   catch (error) { next(error); }

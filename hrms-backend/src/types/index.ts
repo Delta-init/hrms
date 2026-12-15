@@ -2178,6 +2178,8 @@ export interface IJobRequisition extends Document {
   questionsUpdatedAt?: Date | null;
   questionsUpdatedBy?: Types.ObjectId | IUser | null;
   raisedBy: Types.ObjectId | IUser;
+  /** Home org of a team head who raised it from another organisation (2026-12-15). */
+  raisedFromOrg?: Types.ObjectId | null;
   status: RequisitionStatus;
   workflowStep?: number | null;
   workflowTotalSteps?: number | null;

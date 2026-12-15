@@ -2844,6 +2844,10 @@ export interface InterviewQuestion {
 
 export interface JobRequisition {
   _id: string;
+  /** Raised by a team head from another organisation: that head's home org (2026-12-15). */
+  raisedFromOrg?: string | null;
+  /** On a request this person raised for another organisation: that organisation's name. */
+  forOrgName?: string;
   type: RequisitionType;
   replacing?: { _id: string; name: string; employeeCode?: string; designation?: string; salary?: number } | string | null;
   replacingSalary?: number | null;

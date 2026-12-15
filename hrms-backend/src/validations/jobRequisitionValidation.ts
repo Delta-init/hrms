@@ -42,7 +42,7 @@ const base = z.object({
 
 // A new request carries its questions: the panel should not be left to make
 // them up on the day.
-export const createRequisitionSchema = base.extend({ interviewQuestions }).superRefine((v, ctx) => {
+export const createRequisitionSchema = base.extend({ interviewQuestions, organization: objectId.nullish() }).superRefine((v, ctx) => {
   // Without it there is nothing to compare the proposed salary against, and the
   // budget step would silently never apply.
   if (v.type === "replacement" && !v.replacing) {

@@ -13,7 +13,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { EmployeeSelect } from "@/components/pickers";
 import { InterviewQuestionsEditor } from "@/components/hiring/InterviewQuestionsEditor";
-import { useCreateRequisition, useUpdateRequisition, useUploadJd, useReplaceable, useRequisition } from "@/hooks/useHiring";
+import { useCreateRequisition, useUpdateRequisition, useUploadJd, useReplaceable, useRequisition, useOtherOrgs } from "@/hooks/useHiring";
 import { useDepartments, useMyDepartments } from "@/hooks/useDepartments";
 import { useEmployee } from "@/hooks/useEmployees";
 import { blankQuestion, isBlankQuestion, questionsReady } from "@/lib/interviewQuestions";
@@ -95,7 +95,11 @@ export function RequisitionDialog({ open, onOpenChange, headMode = false, requis
   const { mutateAsync: uploadJd, isPending: uploading } = useUploadJd();
   const { data: departmentData } = useDepartments(undefined, { enabled: !headMode });
   const { data: myDepartments = [] } = useMyDepartments();
-  const departments = headMode ? myDepartments : departmentData?.data ?? [];
+  // Another organisation (2026-12-15): a team head may raise a new-headcount request for any department there.
+  const { data: otherOrgs = [] } = useOtherOrgs(open && !requisition);
+  const [targetOrg, setTargetOrg] = useState("");
+  const target = otherOrgs.find((o) => o._id === targetOrg) ?? null;
+  const departments = target ? target.departments : headMode ? myDepartments : departmentData?.data ?? [];
   const { data: team = [] } = useReplaceable(headMode && open);
   // A list row carries only how many questions there are; the full set is
   // fetched to edit them.
@@ -136,6 +140,7 @@ export function RequisitionDialog({ open, onOpenChange, headMode = false, requis
   useEffect(() => {
     if (!open) return;
     reset(requisition ? toForm(requisition) : { ...EMPTY, department: headMode && myDepartments.length === 1 ? myDepartments[0]._id : "" });
+    setTargetOrg("");
     setJdFile(null);
     setStep(1);
     setQuestions([blankQuestion()]);
@@ -162,6 +167,7 @@ export function RequisitionDialog({ open, onOpenChange, headMode = false, requis
         ...data,
         replacing: data.type === "replacement" ? data.replacing : null,
         department: data.department || null,
+        ...(target ? { organization: target._id, type: "new_headcount", replacing: null } : {}),
         location: (data.location || undefined) as EmployeeLocation | undefined,
         salaryMin: data.salaryMin ? Number(data.salaryMin) : undefined,
         salaryMax: data.salaryMax ? Number(data.salaryMax) : undefined,
@@ -216,6 +222,24 @@ export function RequisitionDialog({ open, onOpenChange, headMode = false, requis
           {step === 2 ? (
             <InterviewQuestionsEditor value={questions} onChange={editQuestions} showErrors={showQuestionErrors} />
           ) : (<>
+          {!editing && otherOrgs.length > 0 && (
+            <div className="space-y-1.5">
+              <Label>Organisation</Label>
+              <Select value={targetOrg || "__home__"} onValueChange={(v) => {
+                const next = v === "__home__" ? "" : v;
+                setTargetOrg(next);
+                reset({ ...watch(), department: next ? "" : headMode && myDepartments.length === 1 ? myDepartments[0]._id : "", type: next ? "new_headcount" : watch("type"), replacing: "" });
+                if (next) setJdFile(null);
+              }}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__home__">My organisation</SelectItem>
+                  {otherOrgs.map((o) => <SelectItem key={o._id} value={o._id}>{o.name}</SelectItem>)}
+                </SelectContent>
+              </Select>
+              {target && <p className="text-[11px] text-muted-foreground">Raised in {target.name}: their HR (and finance) approve it. You&apos;ll see it in your list and hear the decision. New headcount only.</p>}
+            </div>
+          )}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="space-y-1.5">
               <Label>Why are you hiring? *</Label>
@@ -223,7 +247,7 @@ export function RequisitionDialog({ open, onOpenChange, headMode = false, requis
                 <Select value={field.value} onValueChange={field.onChange}>
                   <SelectTrigger><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    {(Object.keys(REQUISITION_TYPE_LABELS) as RequisitionType[]).map((t) => (
+                    {(Object.keys(REQUISITION_TYPE_LABELS) as RequisitionType[]).filter((t) => !target || t === "new_headcount").map((t) => (
                       <SelectItem key={t} value={t}>{REQUISITION_TYPE_LABELS[t]}</SelectItem>
                     ))}
                   </SelectContent>
@@ -274,8 +298,8 @@ export function RequisitionDialog({ open, onOpenChange, headMode = false, requis
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div className="space-y-1.5">
-              <Label>Department{headMode ? " *" : ""}</Label>
-              <Controller name="department" control={control} rules={{ required: headMode }} render={({ field }) => (
+              <Label>Department{headMode || target ? " *" : ""}</Label>
+              <Controller name="department" control={control} rules={{ required: headMode || !!target }} render={({ field }) => (
                 <Select value={field.value} onValueChange={field.onChange}>
                   <SelectTrigger><SelectValue placeholder="Select" /></SelectTrigger>
                   <SelectContent>
@@ -370,7 +394,9 @@ export function RequisitionDialog({ open, onOpenChange, headMode = false, requis
               accept=".pdf,image/*"
               onChange={(e) => { setJdFile(e.target.files?.[0] ?? null); e.target.value = ""; }}
             />
-            {jdFile ? (
+            {target ? (
+              <p className="text-[11px] text-muted-foreground">A JD file can be attached by {target.name}&apos;s HR — type the description above.</p>
+            ) : jdFile ? (
               <div className="flex items-center gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-sm">
                 <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
                 <span className="min-w-0 flex-1 truncate">{jdFile.name}</span>
@@ -390,7 +416,7 @@ export function RequisitionDialog({ open, onOpenChange, headMode = false, requis
                 <Upload className="h-3.5 w-3.5" />Attach a JD file
               </Button>
             )}
-            <p className="text-[11px] text-muted-foreground">PDF or an image, up to 10 MB. Optional — either or both.</p>
+            {!target && <p className="text-[11px] text-muted-foreground">PDF or an image, up to 10 MB. Optional — either or both.</p>}
           </div>
 
           {/* Said before submitting, not discovered afterwards. */}

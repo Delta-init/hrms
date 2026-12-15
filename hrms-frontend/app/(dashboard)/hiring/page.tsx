@@ -98,7 +98,7 @@ export default function HiringPage() {
       id: "role", label: "Role", alwaysVisible: true,
       render: (r) => (
         <Link href={`/hiring/${r._id}`} className="block min-w-0 hover:underline">
-          <div className="truncate font-medium">{r.title}</div>
+          <div className="truncate font-medium">{r.title}{r.forOrgName ? <span className="ml-1.5 rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">for {r.forOrgName}</span> : null}</div>
           <div className="truncate text-xs text-muted-foreground">
             {nameOf(r.department)}{r.headcount > 1 ? ` · ${r.headcount} positions` : ""}
           </div>

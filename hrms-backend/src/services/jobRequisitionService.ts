@@ -9,7 +9,8 @@ import type {
 } from "../validations/jobRequisitionValidation.js";
 import type { PaginationQuery } from "../types/index.js";
 import { buildPagination } from "../utils/response.js";
-import { scoped, orgFilter, getOrgId } from "../utils/orgContext.js";
+import { scoped, orgFilter, getOrgId, runWithOrg } from "../utils/orgContext.js";
+import { Organization } from "../models/Organization.js";
 import { parsePagination } from "../utils/query.js";
 import { publicUrl, deleteObject } from "./uploadService.js";
 import { beginWorkflowState, resolveReviewOutcome, type ReviewerRole } from "./approvalWorkflowService.js";
@@ -56,6 +57,16 @@ const TYPE_LABELS: Record<string, string> = {
  * open would make "leave the budget blank" a way to skip the control, and most
  * employees here have no salary recorded, so it would not even take intent.
  */
+/** Run `fn` in an organisation's context (used to reach a cross-org raiser at home, and to raise into another org). */
+export function inOrgContext<T>(orgId: string, fn: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => runWithOrg({ orgId, isSuperAdmin: false }, () => { fn().then(resolve, reject); }));
+}
+/** Notices meant for whoever raised it: in their home org when they raised it from another one. */
+const atRaiserHome = <T,>(record: object, fn: () => Promise<T>) => {
+  const home = (record as { raisedFromOrg?: unknown }).raisedFromOrg;
+  return home ? inOrgContext(String(home), fn) : fn();
+};
+
 export function requiresBudgetApproval(
   type: string,
   proposedMax: number | undefined | null,
@@ -286,8 +297,37 @@ export class JobRequisitionService {
     return [...people.filter((p) => !gone(p)), ...people.filter(gone)];
   }
 
-  async create(input: CreateRequisitionInput, raisedBy: string, headOnly = false) {
+  /**
+   * A team head raising for another organisation (2026-12-15: any department there, every head). Checked at home
+   * — they must head a department — then raised inside the other org, so its HR and finance approve it as their own.
+   * New headcount only: "replacing" is about people in departments they run, which are at home.
+   */
+  async createForOtherOrg(input: CreateRequisitionInput, raisedBy: string, targetOrg: string) {
+    const homeOrg = getOrgId();
+    if (!homeOrg || targetOrg === homeOrg) return this.create(input, raisedBy, true);
+    const heads = await departmentsHeadedBy(raisedBy);
+    if (!heads.length) throw Object.assign(new Error("Only a team head can raise a hiring request for another organisation"), { statusCode: 403 });
+    if (input.type !== "new_headcount") throw Object.assign(new Error("For another organisation, raise it as new headcount"), { statusCode: 400 });
+    const org = await Organization.findOne({ _id: targetOrg, status: "active" }).select("_id").lean();
+    if (!org) throw Object.assign(new Error("That organisation was not found"), { statusCode: 404 });
+    const dept = await Department.findOne({ _id: input.department, organization: targetOrg }).select("_id").lean();
+    if (!dept) throw Object.assign(new Error("Choose a department in that organisation"), { statusCode: 400 });
+    return inOrgContext(targetOrg, () => this.create({ ...input, replacing: null }, raisedBy, false, { fromOrg: homeOrg, asHead: true }));
+  }
+
+  /** For the raise form: the other active organisations and their departments — only for a team head. */
+  async otherOrgsFor(userId: string) {
+    const home = getOrgId();
+    if (!home || !(await departmentsHeadedBy(userId)).length) return [];
+    const orgs = await Organization.find({ _id: { $ne: home }, status: "active" }).select("name").sort({ name: 1 }).lean<any[]>();
+    const depts = await Department.find({ organization: { $in: orgs.map((o) => o._id) } }).select("name organization").sort({ name: 1 }).lean<any[]>();
+    return orgs.map((o) => ({ _id: String(o._id), name: o.name, departments: depts.filter((d) => String(d.organization) === String(o._id)).map((d) => ({ _id: String(d._id), name: d.name })) }));
+  }
+
+  async create(input: CreateRequisitionInput, raisedBy: string, headOnly = false, cross?: { fromOrg: string; asHead: boolean }) {
     if (headOnly) await this.assertHeadMayRaise(raisedBy, input.department, input.type === "replacement" ? input.replacing : null);
+    const { organization: _ignored, ...rest } = input as CreateRequisitionInput & { organization?: unknown };
+    input = rest as CreateRequisitionInput;
     // Frozen at creation. Salaries move, and a trail that cannot be re-derived
     // months later is not a trail.
     let replacingSalary: number | null = null;
@@ -310,6 +350,7 @@ export class JobRequisitionService {
       budgetApprovalRequired,
       organization: getOrgId(),
       raisedBy,
+      raisedFromOrg: cross?.fromOrg ?? null,
       status: input.status ?? "pending",
       ...workflow,
     });
@@ -332,7 +373,7 @@ export class JobRequisitionService {
         }))
         .catch(() => null);
     }
-    return shape(created!.toObject(), headOnly);
+    return shape(created!.toObject(), headOnly || !!cross?.asHead);
   }
 
   /**
@@ -343,7 +384,7 @@ export class JobRequisitionService {
   async list(query: RequisitionQuery, restrictToUserId?: string, viewerUserId?: string) {
     const { page, limit, skip } = parsePagination(query, 20, 100);
 
-    const filter: Record<string, unknown> = { ...orgFilter() };
+    let filter: Record<string, unknown> = { ...orgFilter() };
     // Never the requisition that replaces the person looking.
     if (viewerUserId) {
       const mine = await employeeIdsOf(viewerUserId);
@@ -353,11 +394,18 @@ export class JobRequisitionService {
     // Requisitions from before priority existed have none, and are normal.
     if (query.priority) filter.priority = query.priority === "normal" ? { $in: ["normal", null] } : query.priority;
     if (query.type) filter.type = query.type;
+    // What someone raised for another organisation stays on their own list (2026-12-15).
+    const raisedElsewhere = viewerUserId && getOrgId() ? { raisedBy: new mongoose.Types.ObjectId(viewerUserId), raisedFromOrg: new mongoose.Types.ObjectId(getOrgId()!) } : null;
     if (restrictToUserId) {
       const heads = await departmentsHeadedBy(restrictToUserId);
-      if (!heads.length) return { records: [], pagination: buildPagination(0, page, limit) };
-      filter.department = { $in: heads };
+      if (!heads.length && !raisedElsewhere) return { records: [], pagination: buildPagination(0, page, limit) };
+      const { organization: o, ...others } = filter;
+      filter = { ...others, $or: [{ organization: o, department: { $in: heads } }, ...(raisedElsewhere ? [raisedElsewhere] : [])] };
     } else if (query.department) filter.department = query.department;
+    else if (raisedElsewhere && filter.organization) {
+      const { organization: o, ...others } = filter;
+      filter = { ...others, $or: [{ organization: o }, raisedElsewhere] };
+    }
     if (query.raisedBy) filter.raisedBy = query.raisedBy;
     if (query.search) filter.title = { $regex: String(query.search).trim(), $options: "i" };
 
@@ -369,11 +417,25 @@ export class JobRequisitionService {
       JobRequisition.find(filter).populate(POP).sort({ [sortField]: sortDir }).skip(skip).limit(limit).lean(),
       JobRequisition.countDocuments(filter),
     ]);
-    return { records: records.map((r) => shape(withoutQuestions(r), !!restrictToUserId)), pagination: buildPagination(total, page, limit) };
+    // The other organisation's name on requests raised there.
+    const otherIds = [...new Set(records.filter((r: any) => r.raisedFromOrg).map((r: any) => String(r.organization)))];
+    const orgNames = new Map((otherIds.length ? await Organization.find({ _id: { $in: otherIds } }).select("name").lean<any[]>() : []).map((o) => [String(o._id), o.name as string]));
+    return {
+      records: records.map((r: any) => ({
+        ...((shape(withoutQuestions(r) as never, !!restrictToUserId || (r.raisedFromOrg && String(r.raisedFromOrg) === String(getOrgId()))) ?? {}) as object),
+        ...(r.raisedFromOrg ? { forOrgName: orgNames.get(String(r.organization)) ?? "" } : {}),
+      })),
+      pagination: buildPagination(total, page, limit),
+    };
   }
 
   async getById(id: string, restrictToUserId?: string, viewerUserId?: string) {
-    const record = await JobRequisition.findOne(scoped({ _id: id })).populate(POP);
+    let record = await JobRequisition.findOne(scoped({ _id: id })).populate(POP);
+    // Raised by the viewer for another organisation: theirs to look at, with the head's view (2026-12-15).
+    if (!record && viewerUserId && getOrgId()) {
+      record = await JobRequisition.findOne({ _id: id, raisedBy: viewerUserId, raisedFromOrg: getOrgId() }).populate(POP);
+      if (record) return shape(record.toObject(), true);
+    }
     if (!record) throw Object.assign(new Error("Requisition not found"), { statusCode: 404 });
     if (viewerUserId) await this.assertNotAbout(record, viewerUserId);
     if (restrictToUserId) {
@@ -425,8 +487,12 @@ export class JobRequisitionService {
     await record.save();
 
     const hidden = await replacedUserId(record.replacing);
+    const crossRaiser = !!record.raisedFromOrg && String(record.raisedBy) !== String(actor.userId);
     const users = without(await watchersFor("hiring", String(record.raisedBy)), hidden)
-      .concat(String(record.raisedBy) !== String(actor.userId) ? [String(record.raisedBy)] : []);
+      .concat(String(record.raisedBy) !== String(actor.userId) && !record.raisedFromOrg ? [String(record.raisedBy)] : []);
+    if (crossRaiser) {
+      await atRaiserHome(record, () => notify({ users: [record.raisedBy], kind: "approval", title: `Requisition withdrawn: ${record.title}`, body: reason || "No longer needed", href: "/hiring", actor: actor.userId })).catch(() => null);
+    }
     await notify({
       users,
       kind: "approval",
@@ -640,14 +706,14 @@ export class JobRequisitionService {
     if (toFinance) {
       // Not an outcome yet — the raiser hears the real one when finance decides.
       // One line in-app so the request does not look stuck; no mail.
-      await notify({
+      await atRaiserHome(record, () => notify({
         users: [record.raisedBy],
         kind: "approval",
         title: `Hiring requisition approved by HR — waiting for finance`,
         body: `${record.title} · ${TYPE_LABELS[record.type] ?? record.type}`,
         href: "/hiring",
         actor: reviewerId,
-      });
+      }));
     }
 
     // Only once the decision is final. An intermediate approval is not an
@@ -661,14 +727,14 @@ export class JobRequisitionService {
       if (record.salaryMax) {
         details.push({ label: "Budget", value: `up to ${record.currency ?? ""} ${record.salaryMax}`.trim() });
       }
-      await notifyReviewed({
+      await atRaiserHome(record, () => notifyReviewed({
         userId: record.raisedBy,
         subject: "Hiring requisition",
         approved: record.status === "approved",
         details,
         note: record.reviewNote,
         path: "/hiring",
-      });
+      }));
     }
 
     const reviewed = await JobRequisition.findById(id).populate(POP);
@@ -789,7 +855,7 @@ export class JobRequisitionService {
       { label: "Headcount", value: String(record.headcount) },
     ];
     if (record.salaryMax) details.push({ label: "Budget", value: `up to ${record.currency ?? ""} ${record.salaryMax}`.trim() });
-    await notifyReviewed({
+    await atRaiserHome(record, async () => notifyReviewed({
       userId: record.raisedBy,
       subject: "Hiring requisition",
       approved: record.status === "approved",
@@ -799,6 +865,6 @@ export class JobRequisitionService {
       kind: "approval",
       reviewer: { id: null, name: record.financeReviewedBy ? `finance (${record.financeReviewedBy})` : "finance" },
       watchers: without(await watchersFor("hiring", String(record.raisedBy)).catch(() => []), await replacedUserId((record as { replacing?: unknown }).replacing)),
-    });
+    }));
   }
 }

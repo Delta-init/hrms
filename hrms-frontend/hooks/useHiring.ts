@@ -74,6 +74,16 @@ export const useHiringWorkflow = (enabled = true) =>
   });
 
 /** A replacement's candidates for a department head: the people in the departments they run. */
+/** For a team head: the other organisations and their departments, to raise a request there (2026-12-15). */
+export const useOtherOrgs = (enabled = true) =>
+  useQuery({
+    queryKey: [...KEY, "other-orgs"],
+    queryFn: async () =>
+      (await api.get<ApiResponse<Array<{ _id: string; name: string; departments: Array<{ _id: string; name: string }> }>>>("/hiring/requisitions/other-orgs")).data.data ?? [],
+    enabled,
+    staleTime: 5 * 60 * 1000,
+  });
+
 export const useReplaceable = (enabled = true) =>
   useQuery({
     queryKey: [...KEY, "replaceable"],

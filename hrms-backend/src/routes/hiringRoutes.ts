@@ -1,7 +1,7 @@
 import { Router } from "express";
 import {
   createRequisition, getRequisitions, getRequisitionById,
-  updateRequisition, reviewRequisition, deleteRequisition, withdrawRequisition, getHiringWorkflowState, uploadJd, getReplaceable,
+  updateRequisition, reviewRequisition, deleteRequisition, withdrawRequisition, getHiringWorkflowState, uploadJd, getReplaceable, getOtherOrgs,
   setRequisitionQuestions, setRequisitionStanding,
 } from "../controllers/jobRequisitionController.js";
 import {
@@ -38,6 +38,8 @@ router.get("/requisitions", checkPermissionOrDepartmentHead("hiring", "view"), g
 router.post("/requisitions", checkPermissionOrDepartmentHead("hiring", "create"), createRequisition);
 // Before "/requisitions/:id".
 router.get("/requisitions/replaceable", checkPermissionOrDepartmentHead("hiring", "create"), getReplaceable);
+// Team heads raising for another organisation (2026-12-15).
+router.get("/requisitions/other-orgs", checkPermissionOrDepartmentHead("hiring", "create"), getOtherOrgs);
 router.get("/requisitions/:id", checkPermissionOrDepartmentHead("hiring", "view"), getRequisitionById);
 router.put("/requisitions/:id", checkPermissionOrDepartmentHead("hiring", "edit"), updateRequisition);
 // The interview questions stay editable after approval. The route admits

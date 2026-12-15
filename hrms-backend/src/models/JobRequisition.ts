@@ -58,6 +58,11 @@ const jobRequisitionSchema = new Schema<IJobRequisition>(
     questionsUpdatedBy: { type: Schema.Types.ObjectId, ref: "User", default: null },
 
     raisedBy: { type: Schema.Types.ObjectId, ref: "User", required: true },
+    /**
+     * Raised by a team head from another organisation (2026-12-15) — their home org, so the decision reaches
+     * their bell and inbox there, and their own list shows it. Null for requests raised inside this org.
+     */
+    raisedFromOrg: { type: Schema.Types.ObjectId, ref: "Organization", default: null, index: true },
     /** How soon it has to be filled. Requisitions from before this have none, and read as normal. */
     priority: { type: String, enum: ["urgent", "high", "normal", "low"], default: "normal", index: true },
     /** The last move between active, closed and cancelled after approval — who and when. */
