@@ -20,7 +20,8 @@ if (!SECRET) {
   process.exit(1);
 }
 
-const { hrmsWatchForPortal } = await import("../services/hrmsWatchService.js");
+const { hrmsWatchForPortal, watchOrg } = await import("../services/hrmsWatchService.js");
+const { Organization } = await import("../models/Organization.js");
 const { User } = await import("../models/User.js");
 const { Employee } = await import("../models/Employee.js");
 const { Department } = await import("../models/Department.js");
@@ -38,7 +39,7 @@ const check = (label: string, ok: boolean, detail = "") => {
 const same = (label: string, got: unknown, want: unknown) => check(label, JSON.stringify(got) === JSON.stringify(want), `got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
 
 await mongoose.connect(uri);
-const models = [User, Employee, Department, LeaveRequest, Regularization, JobRequisition, OfficeKeepingRequest, Procurement] as unknown as mongoose.Model<unknown>[];
+const models = [Organization, User, Employee, Department, LeaveRequest, Regularization, JobRequisition, OfficeKeepingRequest, Procurement] as unknown as mongoose.Model<unknown>[];
 for (const m of models) await m.collection.deleteMany({});
 
 const id = () => new mongoose.Types.ObjectId();
@@ -118,6 +119,38 @@ check("decided leave and regularization, filled hiring, sorted office keeping, r
   && !d.items.officeKeeping.some((x) => x.issue === "Bulb") && !d.items.procurement.some((x) => x.item === "Old"));
 check("leave tomorrow and cancelled leave: not on leave today", !d.items.onLeaveToday.some((x) => x.person === "Asha"));
 
+console.log("\nCase 2b — one organization's only (?org)");
+same("no organization asked: the answer names none", d.org, null);
+check("an organization that is not here: said, not answered", (await watchOrg(String(id()))) === "No such organization");
+const hq = id(), blr = id();
+await Organization.collection.insertMany([
+  { _id: hq, name: "Head Office", code: "HQ", currency: "AED", status: "active", createdAt: ago(900) },
+  { _id: blr, name: "Branch", code: "BR", currency: "INR", status: "active", createdAt: ago(300) },
+]);
+// The branch's own: one of each. Everything from before has no organization.
+await LeaveRequest.collection.insertMany([
+  { organization: blr, user: cara, type: "annual", days: 1, startDate: gulfDay(6), endDate: gulfDay(6), reason: "Branch", status: "pending", createdAt: ago(1) },
+  { organization: blr, user: asha, type: "sick", days: 1, startDate: gulfDay(0), endDate: gulfDay(0), status: "approved", createdAt: ago(1) },
+  { organization: hq, user: bilal, type: "annual", days: 1, startDate: gulfDay(7), endDate: gulfDay(7), reason: "HQ", status: "pending", createdAt: ago(1) },
+]);
+await Regularization.collection.insertOne({ organization: blr, user: cara, type: "late", date: ago(1), status: "pending", createdAt: ago(1) });
+await JobRequisition.collection.insertOne({ organization: blr, title: "Branch tutor", type: "new_headcount", headcount: 1, department: sales, raisedBy: cara, status: "pending", createdAt: ago(1) });
+await OfficeKeepingRequest.collection.insertOne({ organization: blr, issue: "Branch door", location: "Lobby", requestedBy: cara, status: "requested", createdAt: ago(1) });
+await Procurement.collection.insertOne({ organization: blr, item: "Branch desk", quantity: 1, estimatedCost: 5000, currency: "INR", department: sales, requestedBy: cara, status: "requested", createdAt: ago(1) });
+const B = await watchOrg(String(blr)), H = await watchOrg(String(hq));
+if (typeof B === "string" || typeof H === "string") throw new Error("organizations not found");
+const b = await hrmsWatchForPortal(now, B);
+same("the branch: named in the answer", b.org, { id: String(blr), name: "Branch", currency: "INR" });
+same("the branch: its own and nothing else", b.counts, { leave: 1, regularization: 1, hiring: 1, hiring_with_finance: 0, office_keeping: 1, office_keeping_arriving: 0,
+  procurement: 1, procurement_waiting: 1, on_leave_today: 1 });
+same("…by name", [b.items.leave[0]?.reason, b.items.hiring[0]?.title, b.items.officeKeeping[0]?.issue, b.items.procurement[0]?.item, b.items.onLeaveToday[0]?.person],
+  ["Branch", "Branch tutor", "Branch door", "Branch desk", "Asha"]);
+const h = await hrmsWatchForPortal(now, H);
+check("the first organization: its own and the ones from before organizations, none of the branch's", h.org?.name === "Head Office" && h.counts.leave === 3 && h.counts.procurement === 4
+  && !JSON.stringify(h.items).includes("Branch"), JSON.stringify(h.counts));
+const all = await hrmsWatchForPortal(now);
+check("nobody asked for: everything, as before", all.org === null && all.counts.leave === 4 && all.counts.procurement === 5 && all.counts.on_leave_today === 3, JSON.stringify(all.counts));
+
 console.log("\nCase 3 — the route");
 try {
   const express = (await import("express")).default;
@@ -134,7 +167,14 @@ try {
   same("no secret: 401", (await get()).status, 401);
   same("a wrong secret: 401", (await get("x".repeat(SECRET.length))).status, 401);
   const r = await get(SECRET);
-  check("the right one: the same answer", r.status === 200 && r.body?.data?.counts?.leave === 2 && r.body.data.items.onLeaveToday.length === 2, JSON.stringify(r.body).slice(0, 300));
+  check("the right one: everything, naming no organization", r.status === 200 && r.body?.data?.counts?.leave === 4 && r.body.data.items.onLeaveToday.length === 3 && r.body.data.org === null, JSON.stringify(r.body).slice(0, 300));
+  const ask = async (org: string) => {
+    const x = await fetch(`http://127.0.0.1:${port}/api/v1/service/hrms-watch?org=${org}`, { headers: { "x-portal-secret": SECRET } });
+    return { status: x.status, body: (await x.json().catch(() => ({}))) as any };
+  };
+  const rb = await ask(String(blr));
+  check("?org: that organization's only, named", rb.status === 200 && rb.body?.data?.org?.id === String(blr) && rb.body.data.counts.leave === 1, JSON.stringify(rb.body).slice(0, 300));
+  same("?org nobody has: 400, nothing answered", [(await ask(String(id()))).status, (await ask("nonsense")).status], [400, 400]);
   server.close();
 } catch (err) {
   check("the route could be mounted", false, String(err));

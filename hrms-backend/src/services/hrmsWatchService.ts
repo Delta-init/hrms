@@ -7,6 +7,7 @@ import { Regularization } from "../models/Regularization.js";
 import { JobRequisition } from "../models/JobRequisition.js";
 import { OfficeKeepingRequest } from "../models/OfficeKeepingRequest.js";
 import { Procurement } from "../models/Procurement.js";
+import { Organization } from "../models/Organization.js";
 
 /**
  * GET /api/v1/service/hrms-watch — the Root portal's Pending → HRMS tab (the
@@ -24,6 +25,12 @@ import { Procurement } from "../models/Procurement.js";
  *
  * A person's department is their employee record's; hiring and procurement
  * carry their own. Read-only.
+ *
+ * ?org=<organization id> (2026-12-16, for somebody the Root portal keeps to one
+ * office): only that organization's — as the HRMS report cuts one (records from
+ * before organizations count in the first) — and the answer names it in `org`,
+ * so the portal can tell an answer for one organization from an answer for all.
+ * None asked: everything, as before, and `org` is null.
  */
 
 const UAE_MS = 4 * 3_600_000;
@@ -41,20 +48,32 @@ const day = (d: unknown) => (d ? new Date(new Date(d as Date).getTime() + UAE_MS
 const str = (v: unknown) => String(v ?? "");
 const oid = (v: unknown) => (v ? String(v) : "");
 
-export async function hrmsWatchForPortal(now = Date.now()) {
+export interface WatchOrg { id: string; name: string; currency: string; match: Record<string, unknown> }
+
+/** The organization asked for and how its records are found — or a sentence saying what is wrong. */
+export async function watchOrg(orgId: string): Promise<WatchOrg | string> {
+  const orgs = (await Organization.find({ status: { $ne: "inactive" } }).select("name currency").sort({ createdAt: 1 }).lean()) as Doc[];
+  const org = orgs.find((o) => String(o._id) === orgId);
+  if (!org) return "No such organization";
+  const match = orgs.length === 1 ? {} : String(org._id) === String(orgs[0]._id) ? { organization: { $in: [org._id, null] } } : { organization: org._id };
+  return { id: String(org._id), name: str(org.name), currency: str(org.currency || "AED"), match };
+}
+
+export async function hrmsWatchForPortal(now = Date.now(), org: WatchOrg | null = null) {
   const today = gulfToday(now);
+  const own = org?.match ?? {};
   const [leave, regularization, hiring, officeKeeping, procurement, onLeave] = await Promise.all([
-    LeaveRequest.find({ status: "pending" }).sort({ createdAt: 1 }).limit(LIMIT)
+    LeaveRequest.find({ ...own, status: "pending" }).sort({ createdAt: 1 }).limit(LIMIT)
       .select("user type days startDate endDate reason halfDay createdAt").lean<Doc[]>(),
-    Regularization.find({ status: "pending" }).sort({ createdAt: 1 }).limit(LIMIT)
+    Regularization.find({ ...own, status: "pending" }).sort({ createdAt: 1 }).limit(LIMIT)
       .select("user type date resultingStatus reason escalated createdAt").lean<Doc[]>(),
-    JobRequisition.find({ status: { $in: ["pending", "finance_pending"] } }).sort({ createdAt: 1 }).limit(LIMIT)
+    JobRequisition.find({ ...own, status: { $in: ["pending", "finance_pending"] } }).sort({ createdAt: 1 }).limit(LIMIT)
       .select("title type headcount department raisedBy status budgetApprovalRequired createdAt").lean<Doc[]>(),
-    OfficeKeepingRequest.find({ status: { $in: ["requested", "arriving"] } }).sort({ createdAt: 1 }).limit(LIMIT)
+    OfficeKeepingRequest.find({ ...own, status: { $in: ["requested", "arriving"] } }).sort({ createdAt: 1 }).limit(LIMIT)
       .select("issue location requestedBy handledBy status createdAt").lean<Doc[]>(),
-    Procurement.find({ status: { $in: ["requested", "hr_approved", "approved", "ordered"] } }).sort({ createdAt: 1 }).limit(LIMIT)
+    Procurement.find({ ...own, status: { $in: ["requested", "hr_approved", "approved", "ordered"] } }).sort({ createdAt: 1 }).limit(LIMIT)
       .select("item kind category quantity estimatedCost currency vendor department requestedBy neededBy status createdAt").lean<Doc[]>(),
-    LeaveRequest.find({ status: "approved", startDate: { $lt: today.end }, endDate: { $gte: today.start } }).limit(LIMIT)
+    LeaveRequest.find({ ...own, status: "approved", startDate: { $lt: today.end }, endDate: { $gte: today.start } }).limit(LIMIT)
       .select("user type days startDate endDate halfDay").lean<Doc[]>(),
   ]);
 
@@ -144,6 +163,7 @@ export async function hrmsWatchForPortal(now = Date.now()) {
   return {
     generatedAt: new Date(now).toISOString(),
     today: today.ymd,
+    org: org ? { id: org.id, name: org.name, currency: org.currency } : null,
     counts,
     items: { leave: leaveRows, regularization: regularizationRows, hiring: hiringRows, officeKeeping: officeRows, procurement: procurementRows, onLeaveToday: onLeaveRows },
   };

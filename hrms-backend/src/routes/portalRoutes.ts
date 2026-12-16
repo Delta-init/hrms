@@ -10,7 +10,7 @@ import {
   provisionFromPortal,
 } from "../services/portalService.js";
 import { pendingOverview } from "../services/pendingOverviewService.js";
-import { hrmsWatchForPortal } from "../services/hrmsWatchService.js";
+import { hrmsWatchForPortal, watchOrg } from "../services/hrmsWatchService.js";
 import { hrmsReportForPortal } from "../services/hrmsReportService.js";
 
 const router = Router();
@@ -134,8 +134,12 @@ router.get(
  */
 router.get(
   "/hrms-watch",
-  wrap(async (_req, res) => {
-    sendSuccess(res, "HRMS watch", await hrmsWatchForPortal());
+  wrap(async (req, res) => {
+    // ?org: one organization's only (somebody the portal keeps to one office); none: everything, as before.
+    const asked = typeof req.query.org === "string" ? req.query.org.trim() : "";
+    const org = asked ? await watchOrg(asked) : null;
+    if (typeof org === "string") return sendError(res, org, 400);
+    sendSuccess(res, "HRMS watch", await hrmsWatchForPortal(Date.now(), org));
   }),
 );
 
