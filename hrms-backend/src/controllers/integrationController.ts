@@ -67,6 +67,28 @@ export const listEmployees = asyncRoute(async (req, res) => {
   });
 });
 
+/** GET /integrations/directory/employment-history?organizationId=&updatedSince=&page=&limit= — Root's DPMS reads it. */
+export const listEmploymentHistory = asyncRoute(async (req, res) => {
+  const organizationId = String(req.query.organizationId ?? "").trim();
+  if (!organizationId) {
+    sendError(res, "organizationId is required", 400);
+    return;
+  }
+  const result = await directoryService.employmentHistory(organizationId, {
+    updatedSince: req.query.updatedSince ? String(req.query.updatedSince) : undefined,
+    page: req.query.page ? Number(req.query.page) : undefined,
+    limit: req.query.limit ? Number(req.query.limit) : undefined,
+  });
+  sendSuccess(res, "Employment history retrieved", result.rows, 200, {
+    total: result.total,
+    page: result.page,
+    limit: result.limit,
+    totalPages: Math.ceil(result.total / result.limit),
+    hasNextPage: result.page * result.limit < result.total,
+    hasPrevPage: result.page > 1,
+  });
+});
+
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const EMAIL = /^\S+@\S+\.\S+$/;
 

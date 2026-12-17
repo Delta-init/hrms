@@ -7,6 +7,7 @@ import { LeaveRequest } from "../models/LeaveRequest.js";
 import { Attendance } from "../models/Attendance.js";
 import { User } from "../models/User.js";
 import { RosterAssignment } from "../models/RosterAssignment.js";
+import { EmploymentHistory } from "../models/EmploymentHistory.js";
 import { scheduleOf, leavesIn, type WorkHoursRow, type WorkHoursSchedule } from "../utils/workHours.js";
 
 /**
@@ -59,6 +60,24 @@ export interface DirectoryEmployee {
   joiningDate: string | null;
   currency: string;
   hasBankDetails: boolean;
+  /** Who they report to now, when that is another employee (a login-only manager is left out). */
+  reportingToId: string | null;
+  updatedAt: string;
+}
+
+/** The kinds of history a performance system needs: where somebody sat, under whom, and as what. */
+const ORG_HISTORY_KINDS = ["company", "department", "designation", "team", "manager"] as const;
+
+export interface DirectoryHistoryRow {
+  id: string;
+  employeeId: string;
+  kind: (typeof ORG_HISTORY_KINDS)[number];
+  value: string;
+  departmentId: string | null;
+  managerId: string | null;
+  from: string;
+  /** Null while it is the current one. */
+  to: string | null;
   updatedAt: string;
 }
 
@@ -116,7 +135,7 @@ export class DirectoryService {
 
     const [rows, total] = await Promise.all([
       Employee.find(filter)
-        .select("organization employeeCode name email department designation employmentType status joiningDate currency bank updatedAt")
+        .select("organization employeeCode name email department designation employmentType status joiningDate currency bank reportingTo reportingToKind updatedAt")
         .sort({ employeeCode: 1 })
         .skip((page - 1) * limit)
         .limit(limit)
@@ -140,9 +159,59 @@ export class DirectoryService {
           joiningDate: e.joiningDate ? new Date(e.joiningDate).toISOString() : null,
           currency: e.currency ?? "AED",
           hasBankDetails: Boolean(bank?.ibanIfsc || bank?.bankAccountNumber),
+          reportingToId:
+            e.reportingTo && (e.reportingToKind ?? "Employee") === "Employee" ? String(e.reportingTo) : null,
           updatedAt: e.updatedAt ? new Date(e.updatedAt as Date).toISOString() : "",
         };
       }),
+      total,
+      page,
+      limit,
+    };
+  }
+
+  /**
+   * Employment history of one organization: company, department, designation,
+   * team and manager rows, each with its from and to dates (DPMS, 2026-12-17).
+   *
+   * The performance system in Root keeps an as-of view of who sat where, so it
+   * needs the closed rows as well as the open ones. Shift, location, biometric
+   * and the like are left out: they say nothing about reporting lines. Paged
+   * and filterable by `updatedSince`, like the roster, so a nightly sync reads
+   * only what changed.
+   */
+  async employmentHistory(
+    organizationId: string,
+    opts: { updatedSince?: string; page?: number; limit?: number } = {}
+  ): Promise<{ rows: DirectoryHistoryRow[]; total: number; page: number; limit: number }> {
+    const page = Math.max(1, opts.page ?? 1);
+    const limit = Math.min(500, Math.max(1, opts.limit ?? 200));
+    const filter: Record<string, unknown> = { organization: organizationId, kind: { $in: ORG_HISTORY_KINDS } };
+    if (opts.updatedSince) {
+      const since = new Date(opts.updatedSince);
+      if (!Number.isNaN(since.getTime())) filter.updatedAt = { $gte: since };
+    }
+    const [rows, total] = await Promise.all([
+      EmploymentHistory.find(filter)
+        .select("employee kind value department manager from to updatedAt")
+        .sort({ _id: 1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
+      EmploymentHistory.countDocuments(filter),
+    ]);
+    return {
+      rows: rows.map((h) => ({
+        id: String(h._id),
+        employeeId: String(h.employee),
+        kind: h.kind as DirectoryHistoryRow["kind"],
+        value: h.value,
+        departmentId: h.department ? String(h.department) : null,
+        managerId: h.manager ? String(h.manager) : null,
+        from: new Date(h.from).toISOString(),
+        to: h.to ? new Date(h.to).toISOString() : null,
+        updatedAt: h.updatedAt ? new Date(h.updatedAt as Date).toISOString() : "",
+      })),
       total,
       page,
       limit,

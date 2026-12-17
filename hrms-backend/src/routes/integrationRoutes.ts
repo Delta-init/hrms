@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { serviceAuth } from "../middleware/serviceAuth.js";
 import {
-  listOrganizations, listDepartments, listEmployees, listWorkHours, listAttendanceNow, listAttendanceDay, ping,
+  listOrganizations, listDepartments, listEmployees, listEmploymentHistory, listWorkHours, listAttendanceNow, listAttendanceDay, ping,
   listHandoverBatches, getHandoverBatch, claimHandoverBatch,
   listFinanceAdjustments, applyFinanceAdjustments, removeFinanceAdjustment,
   approveHandoverBatch, unapproveHandoverBatch, returnHandoverBatch, recordPayment, reversePayment,
@@ -26,6 +26,8 @@ router.get("/ping", ping);
 router.get("/directory/organizations", listOrganizations);
 router.get("/directory/departments", listDepartments);
 router.get("/directory/employees", listEmployees);
+// Company, department, designation, team and manager rows with their dates — Root's DPMS (2026-12-17).
+router.get("/directory/employment-history", listEmploymentHistory);
 // Working hours and leave, for the CS Portal's Mentor Calendar.
 router.get("/directory/work-hours", listWorkHours);
 // Who is clocked in now, or on leave today — the Sales CRM's live lead split.
