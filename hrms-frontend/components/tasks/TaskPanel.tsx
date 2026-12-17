@@ -1,17 +1,20 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { CheckCircle2, Loader2, Paperclip, Pencil, Play, RotateCcw, X, XCircle } from "lucide-react";
+import { AlarmClock, CheckCircle2, ImageIcon, Loader2, Paperclip, Pencil, Play, RotateCcw, X, XCircle } from "lucide-react";
 import {
   ResponsiveDialog, ResponsiveDialogContent, ResponsiveDialogHeader, ResponsiveDialogTitle, ResponsiveDialogDescription,
 } from "@/components/ui/responsive-dialog";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { PhotoViewer } from "@/components/shared/PhotoViewer";
 import { cn, getInitials } from "@/lib/utils";
 import { useAuth } from "@/hooks/useAuth";
-import { useTask, useToggleTaskStep, useSubmitTask, useReviewTask, useCancelTask, useStartTask } from "@/hooks/useTasks";
+import { useTask, useToggleTaskStep, useSubmitTask, useReviewTask, useCancelTask, useStartTask, useExplainLate } from "@/hooks/useTasks";
 import { StatusPill, Progress, DueLine, PriorityText, wasSentBack, HISTORY_WORDS, StartedLine } from "./shared";
 import type { Task } from "@/types";
+
+const IMAGE_NAME = /\.(png|jpe?g|webp|gif|heic|heif|bmp)$/i;
 
 const when = (iso?: string | null) =>
   iso ? new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : "";
@@ -28,8 +31,13 @@ export function TaskPanel({ taskId, onOpenChange, onEdit }: { taskId: string | n
   const { mutate: review, isPending: reviewing } = useReviewTask();
   const { mutate: cancel, isPending: cancelling } = useCancelTask();
   const { mutate: start, isPending: starting } = useStartTask();
+  const { mutate: explainLate, isPending: explaining } = useExplainLate();
 
   const [note, setNote] = useState("");
+  // Why it's late (2026-12-17): asked only once the task is overdue.
+  const [lateText, setLateText] = useState("");
+  const [editingLate, setEditingLate] = useState(false);
+  const [lateError, setLateError] = useState("");
   // Several documents at once (2026-11-26: "submit all your credentials"), up to 10.
   const [files, setFiles] = useState<File[]>([]);
   const [finishing, setFinishing] = useState(false);
@@ -39,7 +47,10 @@ export function TaskPanel({ taskId, onOpenChange, onEdit }: { taskId: string | n
   const [error, setError] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => { setNote(""); setFiles([]); setFinishing(false); setReason(""); setSendingBack(false); setConfirmCancel(false); setError(""); }, [taskId]);
+  useEffect(() => {
+    setNote(""); setFiles([]); setFinishing(false); setReason(""); setSendingBack(false); setConfirmCancel(false); setError("");
+    setLateText(""); setEditingLate(false); setLateError("");
+  }, [taskId]);
 
   const mine = task?.viewer ? task.viewer.isAssignee : !!task && !!user?._id && task.assigneeUser === user._id;
   // The server says what this person may do — HR by permission, a department head for their own team (2026-12-17).
@@ -60,12 +71,29 @@ export function TaskPanel({ taskId, onOpenChange, onEdit }: { taskId: string | n
     setError(all.length > 10 ? "At most 10 files at a time — the first 10 are kept." : "");
   };
 
+  // Overdue and still the assignee's to do — the only time a late reason is asked for.
+  const overdue = working && !!task && new Date(task.dueAt) < new Date();
+  const savedLate = task?.lateReason?.text ?? "";
+  const needsLateReason = overdue && !savedLate;
+  const hasScreenshot = files.some((f) => f.type.startsWith("image/"));
+
+  const saveLate = () => {
+    if (!task) return;
+    if (lateText.trim().length < 3) { setLateError("Say why it's late."); return; }
+    setLateError("");
+    explainLate({ id: task._id, reason: lateText.trim() }, { onSuccess: () => { setEditingLate(false); setLateText(""); } });
+  };
+
   const markDone = () => {
     if (!task) return;
     if (openSteps && note.trim().length < 3) { setError(`${openSteps} step${openSteps === 1 ? " isn't" : "s aren't"} ticked. Tick ${openSteps === 1 ? "it" : "them"}, or say why in the note.`); return; }
-    if (task.proofRequired && !files.length && !handedIn.length) { setError("Attach a photo or file as proof."); return; }
+    if (needsLateReason && lateText.trim().length < 3) { setError("This task is overdue. Say why it's late."); return; }
+    if (!hasScreenshot) { setError("Attach a screenshot as proof that it's done."); return; }
     setError("");
-    submit({ id: task._id, note: note.trim() || undefined, files }, { onSuccess: () => { setFinishing(false); setNote(""); setFiles([]); } });
+    submit(
+      { id: task._id, note: note.trim() || undefined, lateReason: needsLateReason ? lateText.trim() : undefined, files },
+      { onSuccess: () => { setFinishing(false); setNote(""); setFiles([]); setLateText(""); } },
+    );
   };
 
   const sendBack = () => {
@@ -97,6 +125,36 @@ export function TaskPanel({ taskId, onOpenChange, onEdit }: { taskId: string | n
                 <div className="rounded-xl border border-red-500/20 bg-red-500/10 p-3 text-sm text-red-700 dark:text-red-300">
                   <p className="font-medium">Sent back by {lastReview.byName || "HR"}</p>
                   <p className="mt-0.5">{lastReview.note}</p>
+                </div>
+              )}
+
+              {/* Overdue (2026-12-17): the assignee says why — any time while it's late, and before it can be marked done. */}
+              {overdue && !finishing && (!savedLate || editingLate) && (
+                <div className="space-y-2 rounded-xl border border-red-500/30 bg-red-500/5 p-3">
+                  <Label htmlFor="late-why" className="flex items-center gap-1.5 text-red-700 dark:text-red-300">
+                    <AlarmClock className="h-4 w-4" />This task is overdue. Why is it late? *
+                  </Label>
+                  <Textarea id="late-why" rows={2} value={lateText} onChange={(e) => setLateText(e.target.value)}
+                    placeholder="Waiting on the vendor's quote since Monday" />
+                  {lateError && <p className="text-sm text-destructive">{lateError}</p>}
+                  <div className="flex gap-2">
+                    {editingLate && <Button variant="outline" className="flex-1" onClick={() => { setEditingLate(false); setLateError(""); }}>Back</Button>}
+                    <Button className="flex-1" disabled={explaining} onClick={saveLate}>
+                      {explaining && <Loader2 className="h-4 w-4 animate-spin" />}Save reason
+                    </Button>
+                  </div>
+                </div>
+              )}
+              {savedLate && !(overdue && editingLate && !finishing) && (
+                <div className="rounded-xl border border-red-500/20 bg-red-500/10 p-3 text-sm text-red-700 dark:text-red-300">
+                  <p className="flex items-center gap-1.5 font-medium">
+                    <AlarmClock className="h-4 w-4" />Why it&apos;s late
+                    {task.lateReason?.at && <span className="font-normal opacity-80">· {when(task.lateReason.at)}</span>}
+                    {overdue && !finishing && (
+                      <button type="button" className="ml-auto text-xs font-normal underline" onClick={() => { setLateText(savedLate); setEditingLate(true); }}>Change</button>
+                    )}
+                  </p>
+                  <p className="mt-0.5 whitespace-pre-wrap">{savedLate}</p>
                 </div>
               )}
 
@@ -165,6 +223,14 @@ export function TaskPanel({ taskId, onOpenChange, onEdit }: { taskId: string | n
                 <div className="space-y-1.5 rounded-xl border border-border p-3 text-sm">
                   <p className="text-xs font-medium text-muted-foreground">Marked done {when(task.submission.at)}</p>
                   {task.submission.note && <p className="whitespace-pre-wrap">{task.submission.note}</p>}
+                  {/* The screenshots themselves, so whoever approves sees the proof without opening each file (2026-12-17). */}
+                  {handedIn.some((f) => f.url && IMAGE_NAME.test(f.name)) && (
+                    <div className="flex flex-wrap gap-2 pb-1">
+                      {handedIn.filter((f) => f.url && IMAGE_NAME.test(f.name)).map((f, i) => (
+                        <PhotoViewer key={`${f.url}-shot-${i}`} src={f.url} caption={f.name} alt={f.name} />
+                      ))}
+                    </div>
+                  )}
                   {handedIn.length ? (
                     <ul className="space-y-1">
                       <li className="text-xs font-medium text-muted-foreground">Documents ({handedIn.length})</li>
@@ -206,20 +272,29 @@ export function TaskPanel({ taskId, onOpenChange, onEdit }: { taskId: string | n
                     <Textarea id="done-note" rows={2} value={note} onChange={(e) => setNote(e.target.value)}
                       placeholder={openSteps ? `Why ${openSteps === 1 ? "one step isn't" : `${openSteps} steps aren't`} ticked` : "Anything they should know"} />
                   </div>
+                  {needsLateReason && (
+                    <div className="space-y-1.5">
+                      <Label htmlFor="done-late" className="text-red-700 dark:text-red-300">Why is it late? *</Label>
+                      <Textarea id="done-late" rows={2} value={lateText} onChange={(e) => setLateText(e.target.value)}
+                        placeholder="It was due before you finished — say what held it up" />
+                    </div>
+                  )}
                   <div className="space-y-1.5">
-                    <Label>Documents {task.proofRequired && !handedIn.length ? "*" : "(optional)"}</Label>
+                    <Label>Screenshot as proof *</Label>
+                    <p className="text-xs text-muted-foreground">At least one screenshot or photo of the finished work. You can add PDFs as well.</p>
                     <input ref={fileRef} type="file" multiple accept="image/*,application/pdf" className="hidden"
                       onChange={(e) => { addFiles(e.target.files); e.target.value = ""; }} />
-                    {!!handedIn.length && <p className="text-xs text-muted-foreground">{handedIn.length} handed in before {handedIn.length === 1 ? "stays" : "stay"} — add any more here.</p>}
+                    {!!handedIn.length && <p className="text-xs text-muted-foreground">{handedIn.length} handed in before {handedIn.length === 1 ? "stays" : "stay"} — this round needs its own screenshot.</p>}
                     {files.map((f, i) => (
                       <div key={`${f.name}-${i}`} className="flex items-center gap-2 rounded-lg border border-border bg-background px-3 py-2 text-sm">
-                        <Paperclip className="h-3.5 w-3.5 text-muted-foreground" /><span className="min-w-0 flex-1 truncate">{f.name}</span>
+                        {f.type.startsWith("image/") ? <ImageIcon className="h-3.5 w-3.5 text-muted-foreground" /> : <Paperclip className="h-3.5 w-3.5 text-muted-foreground" />}
+                        <span className="min-w-0 flex-1 truncate">{f.name}</span>
                         <button type="button" onClick={() => setFiles((now) => now.filter((_, j) => j !== i))} aria-label={`Remove ${f.name}`} className="rounded p-0.5 hover:bg-muted"><X className="h-3.5 w-3.5" /></button>
                       </div>
                     ))}
                     {files.length < 10 && (
                       <Button type="button" variant="outline" className="w-full" onClick={() => fileRef.current?.click()}>
-                        <Paperclip className="h-4 w-4" />{files.length ? "Add another file" : "Attach photos or PDFs"}
+                        <ImageIcon className="h-4 w-4" />{hasScreenshot ? "Add another file" : "Attach a screenshot"}
                       </Button>
                     )}
                   </div>

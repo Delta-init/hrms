@@ -40,7 +40,7 @@ const historySchema = new Schema(
     at: { type: Date, required: true },
     by: { type: Schema.Types.ObjectId, ref: "User", default: null },
     byName: { type: String, default: "" },
-    /** assigned · edited · started · submitted · approved · sent_back · cancelled · step_done · step_undone */
+    /** assigned · edited · started · submitted · approved · sent_back · cancelled · step_done · step_undone · late_reason */
     action: { type: String, required: true },
     note: { type: String, default: "" },
     /** The documents handed in with a submission (2026-11-26), by name. */
@@ -88,6 +88,14 @@ const taskSchema = new Schema(
         type: [new Schema({ key: { type: String, required: true }, name: { type: String, default: "" }, at: { type: Date, required: true } }, { _id: false })],
         default: [],
       },
+      at: { type: Date, default: null },
+    },
+    /**
+     * Why it's late (2026-12-17): asked of the assignee only once the task is overdue, and required before an overdue
+     * task can be marked done. Empty on a task that was never late.
+     */
+    lateReason: {
+      text: { type: String, trim: true, maxlength: 1000, default: "" },
       at: { type: Date, default: null },
     },
     startedAt: { type: Date, default: null },

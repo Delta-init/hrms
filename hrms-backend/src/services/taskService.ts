@@ -32,6 +32,12 @@ import type { CreateTaskInput, UpdateTaskInput, ListTaskQuery, CategoryInput } f
 
 const fail = (message: string, statusCode: number) => Object.assign(new Error(message), { statusCode });
 const OPEN = ["todo", "in_progress", "submitted"];
+const IMAGE_EXT = /\.(png|jpe?g|webp|gif|heic|heif|bmp)$/i;
+
+/** A screenshot or photo: by its type when the upload says, else by its name. */
+export function isImage(f: { name?: string; mime?: string }) {
+  return f.mime ? f.mime.startsWith("image/") : IMAGE_EXT.test(f.name ?? "");
+}
 
 const POP = [
   { path: "assignee", select: "name employeeCode designation department" },
@@ -419,21 +425,59 @@ export class TaskService {
     return this.get(id, { userId, canView: false });
   }
 
-  /** Mark done. Every step ticked, or a note saying why not; a proof file when HR asked for one. */
-  async submit(id: string, input: { note?: string; files?: Array<{ key: string; name: string }> }, userId: string) {
+  /**
+   * Why it's late (2026-12-17): only the assignee, only while the task is open and past its due time. Saying it again
+   * replaces the reason; the history keeps every one. Whoever gave the task is told.
+   */
+  async explainLate(id: string, reason: string, userId: string, now = new Date()) {
     const t = await this.mine(id, userId);
     if (!["todo", "in_progress"].includes(t.status)) {
       throw fail(t.status === "submitted" ? "It's already waiting for approval" : `This task is ${t.status}`, 400);
     }
+    if (new Date(t.dueAt) >= now) throw fail("This task isn't overdue yet", 400);
+    const name = await nameOf(userId);
+    this.recordLate(t, reason, userId, name, now);
+    await t.save();
+    if (String(t.assignedBy) !== userId) {
+      await notify({ users: [t.assignedBy], kind: "reminder", title: `Late: ${t.title}`, body: `${name || "They"}: ${reason}`, href: "/tasks?tab=assigned", actor: userId });
+    }
+    return this.get(id, { userId, canView: false });
+  }
+
+  private recordLate(t: InstanceType<typeof Task>, reason: string, userId: string, name: string, now: Date) {
+    t.lateReason = { text: reason, at: now } as never;
+    log(t, "late_reason", userId, name, reason);
+  }
+
+  /**
+   * Mark done. Every step ticked, or a note saying why not; a screenshot as proof, always (2026-12-17); and when it's
+   * past its due time, a reason it's late — unless one was given already.
+   */
+  async submit(
+    id: string,
+    input: { note?: string; lateReason?: string; files?: Array<{ key: string; name: string; mime?: string }> },
+    userId: string,
+  ) {
+    const t = await this.mine(id, userId);
+    if (!["todo", "in_progress"].includes(t.status)) {
+      throw fail(t.status === "submitted" ? "It's already waiting for approval" : `This task is ${t.status}`, 400);
+    }
+    const now = new Date();
     const note = (input.note ?? "").trim();
     const openSteps = t.steps.filter((s) => !s.done).length;
     if (openSteps && note.length < 3) throw fail(`${openSteps} step${openSteps === 1 ? " isn't" : "s aren't"} ticked — tick them, or add a note saying why`, 400);
+    const lateReason = (input.lateReason ?? "").trim();
+    const late = new Date(t.dueAt) < now;
+    if (late && !t.lateReason?.text && lateReason.length < 3) throw fail("This task is overdue — say why it's late", 400);
     const added = input.files ?? [];
+    // Proof of the work, each time it's marked done: a screenshot or photo in this round (2026-12-17).
+    if (!added.some((f) => isImage(f))) throw fail("Attach a screenshot as proof that it's done", 400);
+
     const before = (t.submission?.files ?? []) as unknown as Array<{ key: string; name: string; at: Date }>;
     const old = !before.length && t.submission?.fileKey ? [{ key: t.submission.fileKey, name: t.submission.fileName ?? "", at: t.submission.at ?? new Date() }] : [];
-    if (t.proofRequired && !added.length && !before.length && !old.length) throw fail("This task needs a photo or file as proof", 400);
+    const name = await nameOf(userId);
+    if (late && lateReason.length >= 3) this.recordLate(t, lateReason, userId, name, now);
 
-    const now = new Date();
     // Each round's documents are kept: one handed in before a send-back stays, the new ones join it.
     const files = [...old, ...before, ...added.map((f) => ({ key: f.key, name: f.name, at: now }))];
     t.submission = {
@@ -445,7 +489,6 @@ export class TaskService {
     } as never;
     t.submittedAt = now;
     if (!t.startedAt) t.startedAt = now;
-    const name = await nameOf(userId);
     if (t.needsApproval) {
       t.status = "submitted";
       log(t, "submitted", userId, name, note, added.map((f) => f.name));

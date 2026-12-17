@@ -125,6 +125,17 @@ export const useStartTask = () => {
   });
 };
 
+/** Why an overdue task is late (2026-12-17) — whoever gave it is told. */
+export const useExplainLate = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ id, reason }: { id: string; reason: string }) =>
+      (await api.post<ApiResponse<Task>>(`/tasks/${id}/late-reason`, { reason })).data.data!,
+    onSuccess: (t) => { qc.setQueryData([...KEY, "one", t._id], t); invalidate(qc); toast.success("Reason saved"); },
+    onError: (e) => toast.error(errMsg(e, "Couldn't save the reason")),
+  });
+};
+
 /** Tick or untick a step. Quiet on success — the tick itself is the feedback. */
 export const useToggleTaskStep = () => {
   const qc = useQueryClient();
@@ -139,9 +150,10 @@ export const useToggleTaskStep = () => {
 export const useSubmitTask = () => {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async ({ id, note, files }: { id: string; note?: string; files?: File[] }) => {
+    mutationFn: async ({ id, note, lateReason, files }: { id: string; note?: string; lateReason?: string; files?: File[] }) => {
       const form = new FormData();
       if (note) form.append("note", note);
+      if (lateReason) form.append("lateReason", lateReason);
       for (const f of files ?? []) form.append("files", f);
       // Said outright: the shared client labels every request JSON, and axios then turns FormData into JSON and the
       // files are lost — which is why proof never arrived (fixed 2026-11-26).

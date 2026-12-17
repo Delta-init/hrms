@@ -72,8 +72,17 @@ export const updateTaskSchema = z.object({
 
 export const stepToggleSchema = z.object({ done: z.boolean() });
 
-/** Multipart: `note` arrives as a form field, the proof as the file. */
-export const submitTaskSchema = z.object({ note: z.string().trim().max(2000).optional() });
+const lateReason = z.string().trim().min(3, "Say why it's late").max(1000);
+
+/** Multipart: `note` and `lateReason` arrive as form fields, the proof as the files. */
+export const submitTaskSchema = z.object({
+  note: z.string().trim().max(2000).optional(),
+  /** Needed only when the task is past its due time and no reason has been given yet. */
+  lateReason: z.string().trim().max(1000).optional(),
+});
+
+/** Why an overdue task is late (2026-12-17). */
+export const lateReasonSchema = z.object({ reason: lateReason });
 
 export const reviewTaskSchema = z
   .object({ decision: z.enum(["approve", "send_back"]), note: z.string().trim().max(1000).optional() })

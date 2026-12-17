@@ -81,6 +81,7 @@ export function PriorityText({ p }: { p: TaskPriority }) {
 export const HISTORY_WORDS: Record<string, string> = {
   assigned: "Assigned", edited: "Edited", started: "Started working", step_done: "Ticked", step_undone: "Unticked",
   submitted: "Marked done", done: "Marked done", approved: "Approved", sent_back: "Sent back", cancelled: "Cancelled", emailed: "Email",
+  late_reason: "Said why it's late",
 };
 
 /** "↻ Every Mon" on a copy made by a repeating task (Part 2). */
