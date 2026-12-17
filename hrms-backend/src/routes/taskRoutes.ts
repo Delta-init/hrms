@@ -2,10 +2,10 @@ import { Router } from "express";
 import {
   listTasks, taskSummary, myTaskSummary, getTask, createTask, updateTask, cancelTask, toggleTaskStep, submitTask,
   reviewTask, listTaskCategories, createTaskCategory, updateTaskCategory,
-  listTaskSeries, getTaskSeries, updateTaskSeries, setTaskSeriesState,
+  listTaskSeries, getTaskSeries, updateTaskSeries, setTaskSeriesState, assignableForTasks, startTask,
 } from "../controllers/taskController.js";
 import { authenticate } from "../middleware/auth.js";
-import { checkPermission } from "../middleware/permissions.js";
+import { checkPermission, checkPermissionOrDepartmentHead } from "../middleware/permissions.js";
 import { uploadTaskFiles, uploadTaskAttachments } from "../middleware/upload.js";
 import {
   listDayPlans, getDayPlan, createDayPlan, updateDayPlan, dayOfPlan, myDays, tickDayItem, tickDayStep, addDayItem,
@@ -15,7 +15,8 @@ import {
 
 /*
  * Tasks (2026-11-25). Your own tasks — listing, ticking steps, marking done — need no permission: the service only
- * lets the assignee touch them. Everything else is the `tasks` module.
+ * lets the assignee touch them. Everything else is the `tasks` module — or, for a department head, their own team
+ * (2026-12-17): the gates below let a head through, and the controller and service keep them to their departments.
  */
 const router = Router();
 router.use(authenticate);
@@ -54,13 +55,18 @@ router.post("/my-day/:dayId/items", addDayItem);
 router.put("/my-day/:dayId/order", reorderDay);
 router.post("/my-day/:dayId/rounds", dayRoundDone);
 
+router.get("/assignable", assignableForTasks);
 router.get("/", listTasks);
-router.post("/", checkPermission("tasks", "create"), uploadTaskAttachments, createTask);
+// No requester to check before the body is read: the service refuses anybody outside the head's departments.
+router.post("/", checkPermissionOrDepartmentHead("tasks", "create"), uploadTaskAttachments, createTask);
 router.get("/:id", getTask);
-router.put("/:id", checkPermission("tasks", "edit"), updateTask);
-router.patch("/:id/cancel", checkPermission("tasks", "edit"), cancelTask);
+// HR's permission, or the head who gave it — decided per task in the controller.
+router.put("/:id", updateTask);
+router.patch("/:id/cancel", cancelTask);
+router.post("/:id/start", startTask);
 router.patch("/:id/steps/:stepId", toggleTaskStep);
 router.post("/:id/submit", uploadTaskFiles, submitTask);
-router.patch("/:id/review", checkPermission("tasks", "approve"), reviewTask);
+// tasks:approve, or heading the assignee's department — decided per task in the controller.
+router.patch("/:id/review", reviewTask);
 
 export default router;

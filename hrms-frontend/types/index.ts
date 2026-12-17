@@ -3949,7 +3949,17 @@ export interface Task {
   history?: TaskHistoryEntry[];
   progress: { done: number; total: number };
   overdue: boolean;
+  /** Start to Mark done, in minutes; null until both have happened (2026-12-17). */
+  workedMinutes?: number | null;
+  /** What the person looking may do — only on a single task, from the server (2026-12-17). */
+  viewer?: { isAssignee: boolean; canStart: boolean; canReview: boolean; canManage: boolean };
   createdAt: string;
+}
+
+/** Who a department head can give a task to: their departments and the people in them (2026-12-17). */
+export interface TaskAssignable {
+  departments: Array<{ _id: string; name: string }>;
+  employees: Array<{ _id: string; name: string; employeeCode?: string; designation?: string; department: string | null }>;
 }
 
 export interface TaskSummary { dueToday: number; overdue: number; waiting: number; doneThisMonth: number; onTimeRate: number | null }

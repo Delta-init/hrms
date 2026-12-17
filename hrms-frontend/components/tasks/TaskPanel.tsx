@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { CheckCircle2, Loader2, Paperclip, Pencil, RotateCcw, X, XCircle } from "lucide-react";
+import { CheckCircle2, Loader2, Paperclip, Pencil, Play, RotateCcw, X, XCircle } from "lucide-react";
 import {
   ResponsiveDialog, ResponsiveDialogContent, ResponsiveDialogHeader, ResponsiveDialogTitle, ResponsiveDialogDescription,
 } from "@/components/ui/responsive-dialog";
@@ -9,8 +9,8 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { cn, getInitials } from "@/lib/utils";
 import { useAuth } from "@/hooks/useAuth";
-import { useTask, useToggleTaskStep, useSubmitTask, useReviewTask, useCancelTask } from "@/hooks/useTasks";
-import { StatusPill, Progress, DueLine, PriorityText, wasSentBack, HISTORY_WORDS } from "./shared";
+import { useTask, useToggleTaskStep, useSubmitTask, useReviewTask, useCancelTask, useStartTask } from "@/hooks/useTasks";
+import { StatusPill, Progress, DueLine, PriorityText, wasSentBack, HISTORY_WORDS, StartedLine } from "./shared";
 import type { Task } from "@/types";
 
 const when = (iso?: string | null) =>
@@ -27,6 +27,7 @@ export function TaskPanel({ taskId, onOpenChange, onEdit }: { taskId: string | n
   const { mutate: submit, isPending: submitting } = useSubmitTask();
   const { mutate: review, isPending: reviewing } = useReviewTask();
   const { mutate: cancel, isPending: cancelling } = useCancelTask();
+  const { mutate: start, isPending: starting } = useStartTask();
 
   const [note, setNote] = useState("");
   // Several documents at once (2026-11-26: "submit all your credentials"), up to 10.
@@ -40,9 +41,11 @@ export function TaskPanel({ taskId, onOpenChange, onEdit }: { taskId: string | n
 
   useEffect(() => { setNote(""); setFiles([]); setFinishing(false); setReason(""); setSendingBack(false); setConfirmCancel(false); setError(""); }, [taskId]);
 
-  const mine = !!task && !!user?._id && task.assigneeUser === user._id;
-  const canApprove = hasPermission("tasks", "approve") && !mine;
-  const canEdit = hasPermission("tasks", "edit");
+  const mine = task?.viewer ? task.viewer.isAssignee : !!task && !!user?._id && task.assigneeUser === user._id;
+  // The server says what this person may do — HR by permission, a department head for their own team (2026-12-17).
+  const canApprove = task?.viewer ? task.viewer.canReview : hasPermission("tasks", "approve") && !mine;
+  const canEdit = task?.viewer ? task.viewer.canManage : hasPermission("tasks", "edit");
+  const approverWord = task?.assignedBy?.name ? task.assignedBy.name.split(" ")[0] : "HR";
   const working = !!task && mine && (task.status === "todo" || task.status === "in_progress");
   const openSteps = task ? task.steps.filter((s) => !s.done).length : 0;
   const lastReview = task?.reviews?.at(-1);
@@ -85,6 +88,7 @@ export function TaskPanel({ taskId, onOpenChange, onEdit }: { taskId: string | n
                 {task.category && <span className="rounded-full bg-primary/10 px-2 py-0.5 text-xs text-primary">{task.category.name}</span>}
                 <DueLine task={task} />
                 <PriorityText p={task.priority} />
+                <StartedLine task={task} />
               </ResponsiveDialogDescription>
             </ResponsiveDialogHeader>
 
@@ -101,7 +105,7 @@ export function TaskPanel({ taskId, onOpenChange, onEdit }: { taskId: string | n
                   <div className="flex h-8 w-8 items-center justify-center rounded-full bg-primary text-[11px] font-bold text-primary-foreground">{getInitials(task.assignee?.name ?? "?")}</div>
                   <div className="min-w-0">
                     <p className="truncate font-medium">{task.assignee?.name ?? "—"}</p>
-                    <p className="text-xs text-muted-foreground">{[task.assignee?.designation, task.viaDepartment ? `via ${task.viaDepartment.name}` : null].filter(Boolean).join(" · ") || "Assigned"}</p>
+                    <p className="text-xs text-muted-foreground">{[task.assignee?.designation, task.viaDepartment ? `via ${task.viaDepartment.name}` : null, task.assignedBy?.name ? `from ${task.assignedBy.name}` : null].filter(Boolean).join(" · ") || "Assigned"}</p>
                   </div>
                 </div>
               )}
@@ -180,8 +184,17 @@ export function TaskPanel({ taskId, onOpenChange, onEdit }: { taskId: string | n
                 </div>
               )}
 
+              {/* "Working on it" (2026-12-17): say you've begun, and the clock starts for everyone who can see it. */}
+              {working && !finishing && task.status === "todo" && (
+                <div className="flex gap-2">
+                  <Button className="flex-1" disabled={starting} onClick={() => start(task._id)}>
+                    {starting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}Start working on it
+                  </Button>
+                  <Button variant="outline" onClick={() => setFinishing(true)}><CheckCircle2 className="h-4 w-4" />Mark done</Button>
+                </div>
+              )}
               {/* The assignee's way out: Mark done. */}
-              {working && !finishing && (
+              {working && !finishing && task.status === "in_progress" && (
                 <Button className="w-full" onClick={() => setFinishing(true)}>
                   <CheckCircle2 className="h-4 w-4" />Mark done
                 </Button>
@@ -191,7 +204,7 @@ export function TaskPanel({ taskId, onOpenChange, onEdit }: { taskId: string | n
                   <div className="space-y-1.5">
                     <Label htmlFor="done-note">Note {openSteps ? "*" : "(optional)"}</Label>
                     <Textarea id="done-note" rows={2} value={note} onChange={(e) => setNote(e.target.value)}
-                      placeholder={openSteps ? `Why ${openSteps === 1 ? "one step isn't" : `${openSteps} steps aren't`} ticked` : "Anything HR should know"} />
+                      placeholder={openSteps ? `Why ${openSteps === 1 ? "one step isn't" : `${openSteps} steps aren't`} ticked` : "Anything they should know"} />
                   </div>
                   <div className="space-y-1.5">
                     <Label>Documents {task.proofRequired && !handedIn.length ? "*" : "(optional)"}</Label>
@@ -214,13 +227,13 @@ export function TaskPanel({ taskId, onOpenChange, onEdit }: { taskId: string | n
                   <div className="flex gap-2">
                     <Button variant="outline" className="flex-1" onClick={() => { setFinishing(false); setError(""); }}>Back</Button>
                     <Button className="flex-1" onClick={markDone} disabled={submitting}>
-                      {submitting && <Loader2 className="h-4 w-4 animate-spin" />}{task.needsApproval ? "Send to HR" : "Mark done"}
+                      {submitting && <Loader2 className="h-4 w-4 animate-spin" />}{task.needsApproval ? "Send for approval" : "Mark done"}
                     </Button>
                   </div>
                 </div>
               )}
               {mine && task.status === "submitted" && (
-                <p className="rounded-xl bg-amber-500/10 p-3 text-sm text-amber-700 dark:text-amber-300">Waiting for HR to approve. You&apos;ll get a notice when they decide.</p>
+                <p className="rounded-xl bg-amber-500/10 p-3 text-sm text-amber-700 dark:text-amber-300">Waiting for approval. You&apos;ll get a notice when {approverWord === "HR" ? "HR decides" : `${approverWord} or HR decides`}.</p>
               )}
 
               {/* HR's decision. */}

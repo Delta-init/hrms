@@ -1,7 +1,7 @@
 "use client";
 import { Suspense, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { CalendarClock, CheckCircle2, ChevronDown, Paperclip, ChevronRight, ClipboardCheck, ListChecks, ListTodo, Loader2, Plus, Repeat, Send, UserRound, Users, X } from "lucide-react";
+import { CalendarClock, CheckCircle2, ChevronDown, Columns3, Paperclip, ChevronRight, ClipboardCheck, ListChecks, ListTodo, Loader2, Plus, Repeat, Send, UserRound, Users, X } from "lucide-react";
 import { PageHeader } from "@/components/shared/PageHeader";
 import { Tabs } from "@/components/shared/Tabs";
 import { Card } from "@/components/ui/card";
@@ -13,7 +13,8 @@ import { useAuth } from "@/hooks/useAuth";
 import { useTasks, useTaskSummary, useTaskCategories } from "@/hooks/useTasks";
 import { TaskDialog } from "@/components/tasks/TaskDialog";
 import { TaskPanel } from "@/components/tasks/TaskPanel";
-import { StatusPill, Progress, DueLine, PriorityText, wasSentBack, RepeatTag } from "@/components/tasks/shared";
+import { StatusPill, Progress, DueLine, PriorityText, wasSentBack, RepeatTag, StartedLine } from "@/components/tasks/shared";
+import { TaskBoard } from "@/components/tasks/TaskBoard";
 import { SeriesList } from "@/components/tasks/SeriesList";
 import { MyDayPlan } from "@/components/tasks/MyDayPlan";
 import { DayPlansAdmin } from "@/components/tasks/DayPlansAdmin";
@@ -24,6 +25,9 @@ import { TASK_STATUS_LABELS, type Task, type TaskStatus } from "@/types";
 /*
  * Tasks (2026-11-25, Part 1). Everyone has "My tasks"; HR — the `tasks` permission — also sees what it handed out,
  * what waits on its approval, and everything. A task given to several people is one row that opens to each person.
+ *
+ * 2026-12-17: a department head gives tasks to their own team, sees "My team" and their team's approvals, and
+ * everybody gets a Board — the same tasks as Kanban columns.
  */
 
 const ALL = "__all__";
@@ -37,17 +41,20 @@ export default function TasksPage() {
 }
 
 function TasksScreen() {
-  const { hasPermission } = useAuth();
+  const { user, hasPermission } = useAuth();
   const canView = hasPermission("tasks", "view");
   const canCreate = hasPermission("tasks", "create");
   const canApprove = hasPermission("tasks", "approve");
+  const isHead = !!user?.isDepartmentHead;
   const params = useSearchParams();
   const { data: dayPlanAccess = false } = useDayPlanAccess();
 
   const tabs = [
     { key: "mine", label: "My tasks", icon: ListTodo },
-    canCreate && { key: "assigned", label: "Assigned by me", icon: Send },
-    (canView || canApprove) && { key: "waiting", label: "Waiting for approval", icon: ClipboardCheck },
+    { key: "board", label: "Board", icon: Columns3 },
+    (canCreate || isHead) && { key: "assigned", label: "Assigned by me", icon: Send },
+    isHead && { key: "team", label: "My team", icon: Users },
+    (canView || canApprove || isHead) && { key: "waiting", label: "Waiting for approval", icon: ClipboardCheck },
     canView && { key: "all", label: "All tasks", icon: ListChecks },
     canView && { key: "repeating", label: "Repeating", icon: Repeat },
     // The HR department's, not a permission (2026-11-26: "HR department only").
@@ -69,20 +76,22 @@ function TasksScreen() {
     <div>
       <PageHeader
         title="Tasks"
-        description="Work given to people, with steps to tick and HR's approval at the end."
+        description={isHead && !canCreate ? "Give your team work, see when they start it, and approve it at the end." : "Work given to people, with steps to tick and HR's approval at the end."}
         icon={ListTodo}
-        action={canCreate ? <Button onClick={() => setDialog({ open: true, task: null })} className="shadow-sm"><Plus className="h-4 w-4" />New task</Button> : null}
+        action={canCreate || isHead ? <Button onClick={() => setDialog({ open: true, task: null })} className="shadow-sm"><Plus className="h-4 w-4" />New task</Button> : null}
       />
       <Tabs tabs={tabs} value={active} onChange={setTab} />
 
       {active === "mine" ? (
         <MyTasks onOpen={setOpenId} />
+      ) : active === "board" ? (
+        <TaskBoard onOpen={setOpenId} />
       ) : active === "dayplans" ? (
         <DayPlansAdmin />
       ) : active === "repeating" ? (
         <SeriesList onShowCopies={(id) => { setSeriesFilter(id); setTab("all"); }} />
       ) : (
-        <TeamTasks key={`${active}-${seriesFilter ?? ""}`} scope={active as "assigned" | "waiting" | "all"} showSummary={canView} summary={summary} onOpen={setOpenId}
+        <TeamTasks key={`${active}-${seriesFilter ?? ""}`} scope={active as "assigned" | "waiting" | "all" | "team"} showSummary={canView && active !== "team"} summary={summary} onOpen={setOpenId}
           series={active === "all" ? seriesFilter : null} onClearSeries={() => setSeriesFilter(null)} />
       )}
 
@@ -132,7 +141,7 @@ function MyTasks({ onOpen }: { onOpen: (id: string) => void }) {
         <Card className="py-14 text-center">
           <CheckCircle2 className="mx-auto mb-2 h-8 w-8 text-emerald-500" />
           <p className="font-medium">Nothing to do right now</p>
-          <p className="text-sm text-muted-foreground">Tasks HR gives you will appear here, with a notice when they arrive.</p>
+          <p className="text-sm text-muted-foreground">Tasks HR or your department head give you will appear here, with a notice when they arrive.</p>
         </Card>
       )}
       <TaskGroups groups={groups} showDone={showDone} setShowDone={setShowDone} onOpen={onOpen} />
@@ -182,12 +191,13 @@ function MyTaskCard({ task, onOpen }: { task: Task; onOpen: (id: string) => void
             <PriorityText p={task.priority} />
             <RepeatTag task={task} />
             <DocCount task={task} />
+            <StartedLine task={task} />
           </div>
         </div>
         <StatusPill task={task} />
       </div>
       {back && task.reviews.at(-1)?.note && (
-        <p className="mt-3 rounded-lg bg-red-500/10 px-3 py-2 text-sm text-red-700 dark:text-red-300">HR: “{task.reviews.at(-1)!.note}”</p>
+        <p className="mt-3 rounded-lg bg-red-500/10 px-3 py-2 text-sm text-red-700 dark:text-red-300">{task.reviews.at(-1)!.byName || "HR"}: “{task.reviews.at(-1)!.note}”</p>
       )}
       {task.progress.total > 0 && task.status !== "done" && <div className="mt-3"><Progress task={task} wide /></div>}
     </button>
@@ -197,7 +207,7 @@ function MyTaskCard({ task, onOpen }: { task: Task; onOpen: (id: string) => void
 // ── HR's views ───────────────────────────────────────────────────────────────
 
 function TeamTasks({ scope, showSummary, summary, onOpen, series = null, onClearSeries }: {
-  scope: "assigned" | "waiting" | "all";
+  scope: "assigned" | "waiting" | "all" | "team";
   showSummary: boolean;
   summary?: { dueToday: number; overdue: number; waiting: number; onTimeRate: number | null };
   onOpen: (id: string) => void;
@@ -209,7 +219,7 @@ function TeamTasks({ scope, showSummary, summary, onOpen, series = null, onClear
   const [status, setStatus] = useState(scope === "waiting" ? "submitted" : series ? ALL : "open");
   const { data: categories = [] } = useTaskCategories();
 
-  const query: Record<string, string> = { scope: scope === "assigned" ? "assigned_by_me" : scope === "waiting" ? "waiting" : "all", limit: "200" };
+  const query: Record<string, string> = { scope: scope === "assigned" ? "assigned_by_me" : scope === "waiting" ? "waiting" : scope === "team" ? "team" : "all", limit: "200" };
   if (search.trim()) query.search = search.trim();
   if (category !== ALL) query.category = category;
   if (series) query.series = series;
@@ -431,7 +441,7 @@ function TaskRow({ task, onOpen, nested = false }: { task: Task; onOpen: (id: st
       <td className="px-4 py-3"><Progress task={task} /></td>
       <td className="px-4 py-3"><DocsCell tasks={[task]} /></td>
       <td className="px-4 py-3"><DueLine task={task} /><DoneLine task={task} /></td>
-      <td className="px-4 py-3"><StatusPill task={task} /></td>
+      <td className="px-4 py-3"><StatusPill task={task} /><StartedLine task={task} className="mt-1 flex" /></td>
     </tr>
   );
 }

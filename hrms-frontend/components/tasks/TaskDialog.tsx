@@ -12,7 +12,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { EmployeeSelect, DepartmentSelect } from "@/components/pickers";
-import { useCreateTask, useUpdateTask, useTaskCategories, useCreateTaskCategory } from "@/hooks/useTasks";
+import { useCreateTask, useUpdateTask, useTaskCategories, useCreateTaskCategory, useTaskAssignable } from "@/hooks/useTasks";
+import { useAuth } from "@/hooks/useAuth";
 import { TASK_PRIORITY_LABELS, type Task, type TaskPriority } from "@/types";
 import { RepeatFields, DEFAULT_REPEAT, repeatPayload, type RepeatValue } from "./RepeatFields";
 
@@ -39,6 +40,13 @@ function defaultDue() {
  */
 export function TaskDialog({ open, onOpenChange, task = null }: Props) {
   const editing = !!task;
+  /*
+   * A department head without HR's `tasks` permission (2026-12-17): they pick from their own departments and the
+   * people in them, can't add categories, and give one-off tasks — the server holds them to the same.
+   */
+  const { user, hasPermission } = useAuth();
+  const headMode = !hasPermission("tasks", "create") && !!user?.isDepartmentHead;
+  const { data: assignable } = useTaskAssignable(open && headMode);
   const { mutate: create, isPending: creating } = useCreateTask();
   const { mutate: update, isPending: updating } = useUpdateTask();
   const { data: categories = [] } = useTaskCategories(open);
@@ -148,7 +156,7 @@ export function TaskDialog({ open, onOpenChange, task = null }: Props) {
                 <SelectContent>
                   <SelectItem value={NONE}>No category</SelectItem>
                   {categories.map((c) => <SelectItem key={c._id} value={c._id}>{c.name}</SelectItem>)}
-                  <SelectItem value={NEW_CATEGORY}>+ New category…</SelectItem>
+                  {!headMode && <SelectItem value={NEW_CATEGORY}>+ New category…</SelectItem>}
                 </SelectContent>
               </Select>
               {category === NEW_CATEGORY && (
@@ -191,6 +199,37 @@ export function TaskDialog({ open, onOpenChange, task = null }: Props) {
                   ))}
                 </div>
               )}
+              {headMode ? (
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <Select value={pickPerson} onValueChange={(v) => {
+                    const e = assignable?.employees.find((x) => x._id === v);
+                    if (e && !people.some((p) => p.id === e._id)) setPeople((xs) => [...xs, { id: e._id, name: e.name }]);
+                    setPickPerson("");
+                  }}>
+                    <SelectTrigger><SelectValue placeholder="Add a person from your team" /></SelectTrigger>
+                    <SelectContent>
+                      {(assignable?.employees ?? []).map((e) => (
+                        <SelectItem key={e._id} value={e._id} disabled={people.some((p) => p.id === e._id)}>
+                          {e.name}{e.designation ? <span className="text-muted-foreground"> · {e.designation}</span> : null}
+                        </SelectItem>
+                      ))}
+                      {!assignable?.employees.length && <div className="px-2 py-1.5 text-sm text-muted-foreground">Nobody in your departments yet</div>}
+                    </SelectContent>
+                  </Select>
+                  <Select value={pickDept} onValueChange={(v) => {
+                    const d = assignable?.departments.find((x) => x._id === v);
+                    if (d && !depts.some((x) => x.id === d._id)) setDepts((xs) => [...xs, { id: d._id, name: d.name }]);
+                    setPickDept("");
+                  }}>
+                    <SelectTrigger><SelectValue placeholder="Add your whole department" /></SelectTrigger>
+                    <SelectContent>
+                      {(assignable?.departments ?? []).map((d) => (
+                        <SelectItem key={d._id} value={d._id} disabled={depts.some((x) => x.id === d._id)}>{d.name}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              ) : (
               <div className="grid gap-2 sm:grid-cols-2">
                 <EmployeeSelect
                   value={pickPerson}
@@ -207,6 +246,7 @@ export function TaskDialog({ open, onOpenChange, task = null }: Props) {
                   onPick={(o) => { if (o && !depts.some((d) => d.id === o.value)) setDepts((xs) => [...xs, { id: o.value, name: o.label }]); setPickDept(""); }}
                 />
               </div>
+              )}
               <p className="text-xs text-muted-foreground">Each person gets their own copy to tick off. A department means everyone in it today.</p>
             </div>
           )}
@@ -222,7 +262,7 @@ export function TaskDialog({ open, onOpenChange, task = null }: Props) {
             </div>
           </div>
           {dueLabel && (editing || repeat.kind === "once") && <p className="-mt-2 text-xs text-muted-foreground">Due {dueLabel}</p>}
-          {!editing && <RepeatFields value={repeat} onChange={setRepeat} startDate={date} dueTime={time} />}
+          {!editing && !headMode && <RepeatFields value={repeat} onChange={setRepeat} startDate={date} dueTime={time} />}
 
           <div className="space-y-1.5">
             <Label htmlFor="task-details">Details</Label>
@@ -260,7 +300,7 @@ export function TaskDialog({ open, onOpenChange, task = null }: Props) {
 
           <div className="space-y-3 rounded-xl border border-border p-3">
             <label className="flex items-start justify-between gap-3">
-              <span><span className="block text-sm font-medium">Needs approval</span><span className="block text-xs text-muted-foreground">&quot;Done&quot; goes to HR to approve or send back. Off for routine tasks.</span></span>
+              <span><span className="block text-sm font-medium">Needs approval</span><span className="block text-xs text-muted-foreground">&quot;Done&quot; comes back {headMode ? "to you (or HR)" : "to HR"} to approve or send back. Off for routine tasks.</span></span>
               <Switch checked={needsApproval} onCheckedChange={setNeedsApproval} aria-label="Needs approval" />
             </label>
             <label className="flex items-start justify-between gap-3">

@@ -1,5 +1,6 @@
 "use client";
-import { Repeat } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Repeat, Timer } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { describe } from "@/lib/taskRepeat";
 import { TASK_STATUS_LABELS, TASK_PRIORITY_LABELS, type Task, type TaskPriority, type TaskStatus } from "@/types";
@@ -78,7 +79,7 @@ export function PriorityText({ p }: { p: TaskPriority }) {
 }
 
 export const HISTORY_WORDS: Record<string, string> = {
-  assigned: "Assigned", edited: "Edited", started: "Started", step_done: "Ticked", step_undone: "Unticked",
+  assigned: "Assigned", edited: "Edited", started: "Started working", step_done: "Ticked", step_undone: "Unticked",
   submitted: "Marked done", done: "Marked done", approved: "Approved", sent_back: "Sent back", cancelled: "Cancelled", emailed: "Email",
 };
 
@@ -87,4 +88,55 @@ export function RepeatTag({ task }: { task: Task }) {
   const s = task.series && typeof task.series === "object" ? task.series : null;
   if (!s) return null;
   return <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground"><Repeat className="h-3 w-3" />{describe(s.repeat as never)}</span>;
+}
+
+/** The current time, moving on every `everyMs` — for clocks that run while a task is being worked on. */
+export function useNow(everyMs = 30_000) {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const id = setInterval(() => setNow(new Date()), everyMs);
+    return () => clearInterval(id);
+  }, [everyMs]);
+  return now;
+}
+
+/** "45m", "3h 10m", "2d 4h". */
+export function formatSpan(minutes: number) {
+  const m = Math.max(0, Math.round(minutes));
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h${m % 60 ? ` ${m % 60}m` : ""}`;
+  const d = Math.floor(h / 24);
+  return `${d}d${h % 24 ? ` ${h % 24}h` : ""}`;
+}
+
+const clock = (iso: string) => {
+  const d = new Date(iso);
+  const sameDay = d.toDateString() === new Date().toDateString();
+  return d.toLocaleString("en-GB", sameDay ? { hour: "numeric", minute: "2-digit" } : { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+};
+
+/**
+ * When the work began, and how long it has run (2026-12-17): "Started 10:24 · 2h 5m so far" while it's being
+ * worked on, "Took 3h 10m" once it's marked done. Nothing before it starts.
+ */
+export function StartedLine({ task, className }: { task: Task; className?: string }) {
+  const running = task.status === "in_progress" && !!task.startedAt;
+  const now = useNow(running ? 30_000 : 3_600_000);
+  if (!task.startedAt || task.status === "todo" || task.status === "cancelled") return null;
+  if (running) {
+    const mins = (now.getTime() - new Date(task.startedAt).getTime()) / 60_000;
+    return (
+      <span className={cn("inline-flex items-center gap-1 text-[11px] font-medium text-sky-700 dark:text-sky-400", className)} title={`Started ${new Date(task.startedAt).toLocaleString("en-GB")}`}>
+        <span className="relative flex h-1.5 w-1.5"><span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-sky-500 opacity-60" /><span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-sky-500" /></span>
+        Started {clock(task.startedAt)} · {formatSpan(mins)} so far
+      </span>
+    );
+  }
+  return (
+    <span className={cn("inline-flex items-center gap-1 text-[11px] text-muted-foreground", className)} title={`Started ${new Date(task.startedAt).toLocaleString("en-GB")}`}>
+      <Timer className="h-3 w-3" />
+      {task.workedMinutes != null ? `Took ${formatSpan(task.workedMinutes)}` : `Started ${clock(task.startedAt)}`}
+    </span>
+  );
 }

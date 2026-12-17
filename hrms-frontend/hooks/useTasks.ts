@@ -2,7 +2,7 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "@/lib/toast";
 import api from "@/lib/axios";
-import type { ApiResponse, MyTaskSummary, Task, TaskCategory, TaskEnds, TaskRepeat, TaskSeries, TaskSummary } from "@/types";
+import type { ApiResponse, MyTaskSummary, Task, TaskAssignable, TaskCategory, TaskEnds, TaskRepeat, TaskSeries, TaskSummary } from "@/types";
 
 /* Tasks HR hands out (2026-11-25). Your own need no permission; everyone else's need `tasks`. */
 
@@ -103,6 +103,25 @@ export const useCancelTask = () => {
     mutationFn: async ({ id, note }: { id: string; note?: string }) => (await api.patch<ApiResponse<Task>>(`/tasks/${id}/cancel`, { note })).data.data!,
     onSuccess: () => { invalidate(qc); toast.success("Task cancelled"); },
     onError: (e) => toast.error(errMsg(e, "Couldn't cancel the task")),
+  });
+};
+
+/** Who a department head can give tasks to (2026-12-17). */
+export const useTaskAssignable = (enabled = true) =>
+  useQuery({
+    queryKey: [...KEY, "assignable"],
+    queryFn: async () => (await api.get<ApiResponse<TaskAssignable>>("/tasks/assignable")).data.data ?? { departments: [], employees: [] },
+    enabled,
+    staleTime: 5 * 60_000,
+  });
+
+/** "Working on it": start the task and its clock (2026-12-17). */
+export const useStartTask = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (id: string) => (await api.post<ApiResponse<Task>>(`/tasks/${id}/start`)).data.data!,
+    onSuccess: (t) => { qc.setQueryData([...KEY, "one", t._id], t); invalidate(qc); toast.success("Started — the clock is running"); },
+    onError: (e) => toast.error(errMsg(e, "Couldn't start the task")),
   });
 };
 

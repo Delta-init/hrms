@@ -85,7 +85,7 @@ export const reviewTaskSchema = z
 export const cancelTaskSchema = z.object({ note: z.string().trim().max(500).optional() });
 
 export const listTaskSchema = z.object({
-  scope: z.enum(["mine", "all", "assigned_by_me", "waiting"]).default("all"),
+  scope: z.enum(["mine", "all", "assigned_by_me", "waiting", "team"]).default("all"),
   status: z.enum(TASK_STATUSES).optional(),
   open: z.enum(["true", "false"]).optional(),
   overdue: z.enum(["true", "false"]).optional(),

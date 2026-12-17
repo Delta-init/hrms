@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Types } from "mongoose";
 import { Task, TaskCategory } from "../models/Task.js";
 import { Employee } from "../models/Employee.js";
+import { Department } from "../models/Department.js";
 import { User } from "../models/User.js";
 import { Organization } from "../models/Organization.js";
 import { scoped, getOrgId } from "../utils/orgContext.js";
@@ -12,6 +13,7 @@ import { notify } from "./notificationService.js";
 import { emailTaskAssigned, emailSentBack } from "./taskEmail.js";
 import { watchersFor } from "./watchers.js";
 import { publicUrl } from "./uploadService.js";
+import { departmentsHeadedBy } from "./departmentHeadService.js";
 import type { CreateTaskInput, UpdateTaskInput, ListTaskQuery, CategoryInput } from "../validations/taskValidation.js";
 
 /*
@@ -21,6 +23,11 @@ import type { CreateTaskInput, UpdateTaskInput, ListTaskQuery, CategoryInput } f
  *   work        the assignee ticks steps; the first tick starts it
  *   mark done   all steps ticked, or a note saying why not; a proof file when HR asked for one
  *   review      tasks:approve approves or sends back with a reason — never their own task
+ *
+ * Department heads (2026-12-17): a head — a department's leader or a co-lead — may give tasks to the people in the
+ * departments they run, without the company-wide `tasks` permissions. They then see their team's tasks, approve or
+ * send back their team's work, and edit or cancel what they gave. Their reach is always those departments' current
+ * staff, worked out here from the record, never from what the browser sends.
  */
 
 const fail = (message: string, statusCode: number) => Object.assign(new Error(message), { statusCode });
@@ -38,6 +45,28 @@ async function nameOf(userId: string) {
   const u = await User.findById(userId).select("name").lean<{ name?: string } | null>();
   return String(u?.name ?? "");
 }
+
+/** What a department head may reach: the departments they run and the people in them now. */
+export async function headReach(userId: string): Promise<{ departments: string[]; employees: string[] }> {
+  const departments = await departmentsHeadedBy(userId);
+  if (!departments.length) return { departments, employees: [] };
+  const staff = await Employee.find(scoped({ department: { $in: departments }, status: stillHere() })).select("_id").lean();
+  return { departments, employees: staff.map((e) => String(e._id)) };
+}
+
+/** Whether this login heads the department the task's assignee is in now. Never true for their own task. */
+async function headsAssigneeOf(task: { assignee?: unknown; assigneeUser?: unknown }, userId: string) {
+  if (task.assigneeUser && String(task.assigneeUser) === userId) return false;
+  const assigneeId = (task.assignee as { _id?: unknown } | null)?._id ?? task.assignee;
+  if (!assigneeId) return false;
+  const departments = await departmentsHeadedBy(userId);
+  if (!departments.length) return false;
+  const e = await Employee.findOne(scoped({ _id: assigneeId })).select("department").lean<{ department?: unknown } | null>();
+  return !!e?.department && departments.includes(String(e.department));
+}
+
+/** Who is asking, and what the company-wide `tasks` permissions already let them do. */
+export interface TaskViewer { userId: string; canView: boolean; canApprove?: boolean; canEdit?: boolean }
 
 /** Today's bounds in the organisation's time zone — "due today" means today where the office is. */
 async function todayBounds(now = new Date()) {
@@ -64,6 +93,10 @@ function shape(t: Record<string, unknown>, now = new Date()): Record<string, unk
     },
     attachments: ((t.attachments ?? []) as Array<{ key: string; name?: string }>).map((a) => ({ name: a.name || "File", url: publicUrl(a.key) })),
     progress: { done: steps.filter((s) => s.done).length, total: steps.length },
+    /** Time from Start to Mark done, in minutes — null until both have happened. */
+    workedMinutes: t.startedAt && t.submittedAt
+      ? Math.max(0, Math.round((new Date(t.submittedAt as string).getTime() - new Date(t.startedAt as string).getTime()) / 60_000))
+      : null,
     overdue: OPEN.includes(status) && status !== "submitted" && new Date(t.dueAt as string) < now,
   };
 }
@@ -118,7 +151,18 @@ export class TaskService {
 
   // ── Assign ────────────────────────────────────────────────────────────────
   /** One copy per person: the chosen people, plus everyone in the chosen departments now. Leavers are skipped. */
-  async create(input: CreateTaskInput, actorId: string, attachments: Array<{ key: string; name: string }> = []) {
+  async create(input: CreateTaskInput, actorId: string, attachments: Array<{ key: string; name: string }> = [], asHead = false) {
+    // A head without the tasks permission gives work only inside the departments they run (2026-12-17).
+    if (asHead) {
+      const reach = await headReach(actorId);
+      if (!reach.departments.length) throw fail("You don't head a department, so you can't give tasks", 403);
+      const outsideDept = input.departments.filter((d) => !reach.departments.includes(d));
+      if (outsideDept.length) throw fail("You can only give tasks to the departments you head", 403);
+      const staff = new Set(reach.employees);
+      if (input.employees.some((e) => !staff.has(e))) throw fail("You can only give tasks to people in the departments you head", 403);
+      // Repeating tasks are managed on HR's Repeating tab, which a head can't open — so one-off tasks only, for now.
+      if (input.repeat && input.repeat.kind !== "once") throw fail("Repeating tasks are set up by HR — give a one-off task instead", 403);
+    }
     if (input.category && !(await TaskCategory.exists(scoped({ _id: input.category })))) throw fail("Category not found", 404);
     // Repeating: a series that makes the copies, date by date (Part 2).
     if (input.repeat && input.repeat.kind !== "once") {
@@ -167,9 +211,37 @@ export class TaskService {
     return { batch, created: created.length, series: null as string | null };
   }
 
+  /**
+   * Who a department head can give a task to: the departments they run and the people in them now. The dialog's
+   * pickers read this instead of the company directory, which a head usually has no permission to see.
+   */
+  async assignable(userId: string) {
+    const reach = await headReach(userId);
+    if (!reach.departments.length) return { departments: [], employees: [] };
+    const [departments, employees] = await Promise.all([
+      Department.find(scoped({ _id: { $in: reach.departments } })).select("name").sort({ name: 1 }).lean(),
+      Employee.find(scoped({ _id: { $in: reach.employees } })).select("name employeeCode designation department").sort({ name: 1 }).lean(),
+    ]);
+    return {
+      departments: departments.map((d) => ({ _id: String(d._id), name: String(d.name ?? "") })),
+      employees: employees.map((e) => ({
+        _id: String(e._id), name: String(e.name ?? ""), employeeCode: e.employeeCode ?? "",
+        designation: e.designation ?? "", department: e.department ? String(e.department) : null,
+      })),
+    };
+  }
+
   // ── Read ──────────────────────────────────────────────────────────────────
-  async list(q: ListTaskQuery, viewerUserId: string) {
+  /**
+   * `onlyAssignees`: the people a department head may see — their team's tasks, or their team's waiting ones,
+   * when they have no company-wide permission (2026-12-17).
+   */
+  async list(q: ListTaskQuery, viewerUserId: string, onlyAssignees?: string[]) {
     const filter: Record<string, unknown> = scoped({});
+    if (onlyAssignees) {
+      const allowed = q.assignee ? onlyAssignees.filter((a) => a === q.assignee) : onlyAssignees;
+      filter.assignee = { $in: allowed.map((a) => new Types.ObjectId(a)) };
+    }
     if (q.scope === "mine") filter.assigneeUser = new Types.ObjectId(viewerUserId);
     if (q.scope === "assigned_by_me") filter.assignedBy = new Types.ObjectId(viewerUserId);
     if (q.scope === "waiting") filter.status = "submitted";
@@ -177,7 +249,7 @@ export class TaskService {
     if (q.open === "true") filter.status = { $in: OPEN };
     if (q.overdue === "true") { filter.status = { $in: ["todo", "in_progress"] }; filter.dueAt = { $lt: new Date() }; }
     if (q.category) filter.category = q.category;
-    if (q.assignee) filter.assignee = q.assignee;
+    if (q.assignee && !onlyAssignees) filter.assignee = q.assignee;
     if (q.department) filter.viaDepartment = q.department;
     if (q.series) filter.series = q.series;
     if (q.dueFrom || q.dueTo) {
@@ -199,17 +271,45 @@ export class TaskService {
   }
 
   /**
-   * One task, with its history. The assignee, whoever gave it, an approver while it waits for approval,
-   * or anyone with tasks:view.
+   * One task, with its history. The assignee, whoever gave it, an approver while it waits for approval, the head of
+   * the assignee's department, or anyone with tasks:view. It comes with what this viewer may do to it, so every
+   * screen asks the same question the routes do.
    */
-  async get(id: string, viewer: { userId: string; canView: boolean; canApprove?: boolean }) {
+  async get(id: string, viewer: TaskViewer) {
     const t = await Task.findOne(scoped({ _id: id })).populate(POP).lean();
     if (!t) throw fail("Task not found", 404);
     const by = t.assignedBy as unknown as { _id?: unknown } | null;
     const gaveIt = String(by?._id ?? by ?? "") === viewer.userId;
+    const isAssignee = String(t.assigneeUser) === viewer.userId;
     const approving = !!viewer.canApprove && t.status === "submitted";
-    if (!viewer.canView && !gaveIt && !approving && String(t.assigneeUser) !== viewer.userId) throw fail("Task not found", 404);
-    return shape(t as Record<string, unknown>);
+    const heads = await headsAssigneeOf(t, viewer.userId);
+    if (!viewer.canView && !gaveIt && !approving && !isAssignee && !heads) throw fail("Task not found", 404);
+    const open = !["done", "cancelled"].includes(String(t.status));
+    return {
+      ...shape(t as Record<string, unknown>),
+      viewer: {
+        isAssignee,
+        canStart: isAssignee && t.status === "todo",
+        canReview: t.status === "submitted" && !isAssignee && (!!viewer.canApprove || heads),
+        canManage: open && (!!viewer.canEdit || (heads && gaveIt)),
+      },
+    };
+  }
+
+  /** May this login approve or send back this task? The permission, or heading the assignee's department. */
+  async mayReview(id: string, viewer: TaskViewer) {
+    if (viewer.canApprove) return true;
+    const t = await Task.findOne(scoped({ _id: id })).select("assignee assigneeUser").lean();
+    if (!t) throw fail("Task not found", 404);
+    return headsAssigneeOf(t, viewer.userId);
+  }
+
+  /** May this login edit or cancel this task? The permission, or a head changing what they gave their own team. */
+  async mayManage(id: string, viewer: TaskViewer) {
+    if (viewer.canEdit) return true;
+    const t = await Task.findOne(scoped({ _id: id })).select("assignee assigneeUser assignedBy").lean();
+    if (!t) throw fail("Task not found", 404);
+    return String(t.assignedBy) === viewer.userId && headsAssigneeOf(t, viewer.userId);
   }
 
   /** HR's numbers for the top of the page. */
@@ -277,6 +377,26 @@ export class TaskService {
     const t = await Task.findOne(scoped({ _id: id }));
     if (!t || String(t.assigneeUser) !== userId) throw fail("Task not found", 404);
     return t;
+  }
+
+  /**
+   * "Working on it" (2026-12-17): the assignee says they've begun, so whoever gave it can see it's under way and
+   * since when. Ticking the first step still starts it too, for anyone who goes straight to the steps.
+   */
+  async start(id: string, userId: string) {
+    const t = await this.mine(id, userId);
+    if (t.status === "in_progress") return this.get(id, { userId, canView: false });
+    if (t.status !== "todo") throw fail(t.status === "submitted" ? "It's already waiting for approval" : `This task is ${t.status}`, 400);
+    t.status = "in_progress";
+    t.startedAt = new Date();
+    const name = await nameOf(userId);
+    log(t, "started", userId, name);
+    await t.save();
+    // Whoever gave it hears that it has begun — the point of saying so.
+    if (String(t.assignedBy) !== userId) {
+      await notify({ users: [t.assignedBy], kind: "reminder", title: `Started: ${t.title}`, body: name ? `${name} is working on it` : undefined, href: "/tasks?tab=assigned", actor: userId });
+    }
+    return this.get(id, { userId, canView: false });
   }
 
   async toggleStep(id: string, stepId: string, done: boolean, userId: string) {

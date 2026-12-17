@@ -11,10 +11,14 @@ import { extFromMime, attachmentType } from "../middleware/upload.js";
 import { getOrgId } from "../utils/orgContext.js";
 import { hasPermission } from "../middleware/permissions.js";
 import { listSeries, getSeries, updateSeries, setSeriesState } from "../services/taskSeriesService.js";
+import { headReach, type TaskViewer } from "../services/taskService.js";
 
 const service = new TaskService();
 type Handler = (req: AuthenticatedRequest, res: Response, next: NextFunction) => Promise<void>;
 const can = (req: AuthenticatedRequest, action: "view" | "create" | "edit" | "approve") => hasPermission(req.user?.role, "tasks", action);
+const viewerOf = (req: AuthenticatedRequest): TaskViewer => ({
+  userId: req.user!.userId, canView: can(req, "view"), canApprove: can(req, "approve"), canEdit: can(req, "edit"),
+});
 const bad = (res: Response, error: { flatten: () => { fieldErrors: unknown } }) =>
   sendError(res, "Validation failed", 400, error.flatten().fieldErrors as never);
 
@@ -24,12 +28,33 @@ export const listTasks: Handler = async (req, res, next) => {
     if (!parsed.success) { bad(res, parsed.error); return; }
     // Your own tasks, and the ones you gave out, need nothing; the approval queue needs tasks:approve;
     // everything else needs tasks:view (2026-12-09: an approver couldn't open the tasks they gave someone).
+    // A department head sees their own team's tasks, and their team's approval queue, without either (2026-12-17).
     const scope = parsed.data.scope;
-    const allowed = scope === "mine" || scope === "assigned_by_me" || (scope === "waiting" && can(req, "approve")) || can(req, "view");
-    if (!allowed) { sendError(res, "You don't have access to everyone's tasks", 403); return; }
-    const out = await service.list(parsed.data, req.user!.userId);
+    let onlyAssignees: string[] | undefined;
+    const headsOnly = scope === "team"
+      || (scope === "waiting" && !can(req, "approve") && !can(req, "view"))
+      || (scope === "all" && !can(req, "view"));
+    if (headsOnly) {
+      const reach = await headReach(req.user!.userId);
+      if (!reach.departments.length) {
+        sendError(res, scope === "team" ? "You don't head a department" : "You don't have access to everyone's tasks", 403);
+        return;
+      }
+      onlyAssignees = reach.employees;
+    }
+    const out = await service.list({ ...parsed.data, scope: scope === "team" ? "all" : scope }, req.user!.userId, onlyAssignees);
     sendSuccess(res, "Tasks", out.records, 200, buildPagination(out.total, out.page, out.limit));
   } catch (e) { next(e); }
+};
+
+/** Who a department head can give a task to (2026-12-17). Empty for anyone who heads nothing. */
+export const assignableForTasks: Handler = async (req, res, next) => {
+  try { sendSuccess(res, "Who you can give tasks to", await service.assignable(req.user!.userId)); } catch (e) { next(e); }
+};
+
+/** "Working on it": the assignee starts the task, and the clock with it (2026-12-17). */
+export const startTask: Handler = async (req, res, next) => {
+  try { sendSuccess(res, "Started", await service.start(req.params.id, req.user!.userId)); } catch (e) { next(e); }
 };
 
 export const taskSummary: Handler = async (_req, res, next) => {
@@ -41,7 +66,7 @@ export const myTaskSummary: Handler = async (req, res, next) => {
 };
 
 export const getTask: Handler = async (req, res, next) => {
-  try { sendSuccess(res, "Task", await service.get(req.params.id, { userId: req.user!.userId, canView: can(req, "view"), canApprove: can(req, "approve") })); }
+  try { sendSuccess(res, "Task", await service.get(req.params.id, viewerOf(req))); }
   catch (e) { next(e); }
 };
 
@@ -62,7 +87,8 @@ export const createTask: Handler = async (req, res, next) => {
       await putObject(key, f.buffer, mime);
       attachments.push({ key, name: f.originalname });
     }
-    const out = await service.create(parsed.data, req.user!.userId, attachments);
+    // Past the route's gate without tasks:create means a department head: their own departments only.
+    const out = await service.create(parsed.data, req.user!.userId, attachments, !can(req, "create"));
     sendSuccess(res, out.created === 1 ? "Task assigned" : `Task assigned to ${out.created} people`, out, 201);
   } catch (e) { next(e); }
 };
@@ -71,6 +97,7 @@ export const updateTask: Handler = async (req, res, next) => {
   try {
     const parsed = updateTaskSchema.safeParse(req.body);
     if (!parsed.success) { bad(res, parsed.error); return; }
+    if (!(await service.mayManage(req.params.id, viewerOf(req)))) { sendError(res, "Only HR, or the head who gave it, can change this task", 403); return; }
     sendSuccess(res, "Task updated", await service.update(req.params.id, parsed.data, req.user!.userId));
   } catch (e) { next(e); }
 };
@@ -79,6 +106,7 @@ export const cancelTask: Handler = async (req, res, next) => {
   try {
     const parsed = cancelTaskSchema.safeParse(req.body ?? {});
     if (!parsed.success) { bad(res, parsed.error); return; }
+    if (!(await service.mayManage(req.params.id, viewerOf(req)))) { sendError(res, "Only HR, or the head who gave it, can cancel this task", 403); return; }
     sendSuccess(res, "Task cancelled", await service.cancel(req.params.id, parsed.data.note, req.user!.userId));
   } catch (e) { next(e); }
 };
@@ -105,7 +133,7 @@ export const submitTask: Handler = async (req, res, next) => {
       files.push({ key, name: f.originalname });
     }
     const task = await service.submit(req.params.id, { note: parsed.data.note, files }, req.user!.userId);
-    sendSuccess(res, task.status === "done" ? "Task done" : "Sent to HR for approval", task);
+    sendSuccess(res, task.status === "done" ? "Task done" : "Sent for approval", task);
   } catch (e) { next(e); }
 };
 
@@ -113,6 +141,7 @@ export const reviewTask: Handler = async (req, res, next) => {
   try {
     const parsed = reviewTaskSchema.safeParse(req.body);
     if (!parsed.success) { bad(res, parsed.error); return; }
+    if (!(await service.mayReview(req.params.id, viewerOf(req)))) { sendError(res, "Only HR, or the head of their department, can decide this task", 403); return; }
     const task = await service.review(req.params.id, parsed.data.decision, parsed.data.note, req.user!.userId);
     sendSuccess(res, parsed.data.decision === "approve" ? "Task approved" : "Task sent back", task);
   } catch (e) { next(e); }
