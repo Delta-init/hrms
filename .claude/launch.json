@@ -3,9 +3,27 @@
   "configurations": [
     {
       "name": "hrms-web",
-      "runtimeExecutable": "sh",
-      "runtimeArgs": ["-c", "cd hrms-frontend && NEXTAUTH_URL=http://localhost:4030 bun run dev -- -p 4030"],
+      "runtimeExecutable": "bun",
+      "runtimeArgs": ["run", "dev", "--", "-p", "4030"],
+      "cwd": "hrms-frontend",
+      "env": { "NEXTAUTH_URL": "http://localhost:4030" },
       "port": 4030,
+      "autoPort": false
+    },
+    {
+      "name": "hrms-api",
+      "runtimeExecutable": "bun",
+      "runtimeArgs": ["run", "dev"],
+      "cwd": "hrms-backend",
+      "port": 5055,
+      "autoPort": false
+    },
+    {
+      "name": "hrms-face",
+      "runtimeExecutable": "C:/Users/achua/hrms/hrms-face-ditector/.venv/Scripts/python.exe",
+      "runtimeArgs": ["-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8000"],
+      "cwd": "hrms-face-ditector",
+      "port": 8000,
       "autoPort": false
     }
   ]

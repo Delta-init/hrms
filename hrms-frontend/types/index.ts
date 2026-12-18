@@ -3941,6 +3941,8 @@ export interface Task {
   submission: { note: string; fileName: string; fileUrl: string; at: string | null; files?: Array<{ name: string; url: string; at: string | null }> };
   /** Files HR attached when giving it. */
   attachments?: Array<{ name: string; url: string }>;
+  /** Why it's late — asked only once it's overdue (2026-12-17); empty text on a task never late. */
+  lateReason?: { text: string; at: string | null } | null;
   startedAt?: string | null;
   submittedAt?: string | null;
   doneAt?: string | null;

@@ -3,8 +3,9 @@ import type { AuthenticatedRequest } from "../types/index.js";
 import { TaskService } from "../services/taskService.js";
 import {
   createTaskSchema, updateTaskSchema, stepToggleSchema, submitTaskSchema, reviewTaskSchema, cancelTaskSchema,
-  listTaskSchema, categorySchema, updateSeriesSchema, seriesStateSchema,
+  listTaskSchema, categorySchema, updateSeriesSchema, seriesStateSchema, lateReasonSchema,
 } from "../validations/taskValidation.js";
+import { isImage } from "../services/taskService.js";
 import { sendSuccess, sendError, buildPagination } from "../utils/response.js";
 import { putObject, attachmentKey } from "../services/uploadService.js";
 import { extFromMime, attachmentType } from "../middleware/upload.js";
@@ -126,14 +127,25 @@ export const submitTask: Handler = async (req, res, next) => {
     if (!parsed.success) { bad(res, parsed.error); return; }
     const sent = (req.files ?? {}) as Record<string, Express.Multer.File[]>;
     const uploads = [...(sent.file ?? []), ...(sent.files ?? [])];
-    const files: Array<{ key: string; name: string }> = [];
+    // Checked before anything is stored, so a submission without a screenshot leaves no files behind.
+    if (!uploads.some((f) => isImage({ mime: f.mimetype }))) { sendError(res, "Attach a screenshot as proof that it's done", 400); return; }
+    const files: Array<{ key: string; name: string; mime: string }> = [];
     for (const [i, f] of uploads.entries()) {
       const key = attachmentKey(getOrgId(), req.user!.userId, "task-proof", extFromMime(f.mimetype), Date.now() + i);
       await putObject(key, f.buffer, f.mimetype);
-      files.push({ key, name: f.originalname });
+      files.push({ key, name: f.originalname, mime: f.mimetype });
     }
-    const task = await service.submit(req.params.id, { note: parsed.data.note, files }, req.user!.userId);
+    const task = await service.submit(req.params.id, { note: parsed.data.note, lateReason: parsed.data.lateReason, files }, req.user!.userId);
     sendSuccess(res, task.status === "done" ? "Task done" : "Sent for approval", task);
+  } catch (e) { next(e); }
+};
+
+/** Why an overdue task is late — the assignee, once it's past its due time (2026-12-17). */
+export const explainLateTask: Handler = async (req, res, next) => {
+  try {
+    const parsed = lateReasonSchema.safeParse(req.body ?? {});
+    if (!parsed.success) { bad(res, parsed.error); return; }
+    sendSuccess(res, "Reason saved", await service.explainLate(req.params.id, parsed.data.reason, req.user!.userId));
   } catch (e) { next(e); }
 };
 

@@ -2,7 +2,7 @@ import { Router } from "express";
 import {
   listTasks, taskSummary, myTaskSummary, getTask, createTask, updateTask, cancelTask, toggleTaskStep, submitTask,
   reviewTask, listTaskCategories, createTaskCategory, updateTaskCategory,
-  listTaskSeries, getTaskSeries, updateTaskSeries, setTaskSeriesState, assignableForTasks, startTask,
+  listTaskSeries, getTaskSeries, updateTaskSeries, setTaskSeriesState, assignableForTasks, startTask, explainLateTask,
 } from "../controllers/taskController.js";
 import { authenticate } from "../middleware/auth.js";
 import { checkPermission, checkPermissionOrDepartmentHead } from "../middleware/permissions.js";
@@ -66,6 +66,8 @@ router.patch("/:id/cancel", cancelTask);
 router.post("/:id/start", startTask);
 router.patch("/:id/steps/:stepId", toggleTaskStep);
 router.post("/:id/submit", uploadTaskFiles, submitTask);
+// The assignee's own task, like submit: the service lets only them, and only once it's overdue.
+router.post("/:id/late-reason", explainLateTask);
 // tasks:approve, or heading the assignee's department — decided per task in the controller.
 router.patch("/:id/review", reviewTask);
 
