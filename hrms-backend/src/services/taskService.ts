@@ -10,7 +10,7 @@ import { searchRegex } from "../utils/query.js";
 import { stillHere } from "../utils/employeeStatus.js";
 import { todayInTz, zonedTimeToUtc } from "../utils/schedule.js";
 import { notify } from "./notificationService.js";
-import { emailTaskAssigned, emailSentBack } from "./taskEmail.js";
+import { emailTaskAssigned, emailSentBack, within } from "./taskEmail.js";
 import { watchersFor } from "./watchers.js";
 import { publicUrl } from "./uploadService.js";
 import { departmentsHeadedBy } from "./departmentHeadService.js";
@@ -208,13 +208,13 @@ export class TaskService {
       href: "/tasks",
       actor: actorId,
     });
-    // The task itself by email, in the background (2026-11-26).
-    await emailTaskAssigned(
+    // The task itself by email (2026-11-26) — waited on briefly so whoever gave it is told if it didn't go (2026-12-18).
+    const emailing = await emailTaskAssigned(
       [...people.values()].map((e) => ({ user: e.user, employee: e._id, task: created.find((c) => String(c.assignee) === String(e._id))?._id })),
       { title: input.title, details: input.details, category: input.category, priority: input.priority, steps: input.steps, needsApproval: input.needsApproval, proofRequired: input.proofRequired, dueAt: input.dueAt, attachments: attachments.length },
       byName, getOrgId(),
     );
-    return { batch, created: created.length, series: null as string | null };
+    return { batch, created: created.length, series: null as string | null, email: await within(emailing.done) };
   }
 
   /**

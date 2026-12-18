@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import nodemailer, { type Transporter } from "nodemailer";
 import { env } from "../config/env.js";
 import { Organization } from "../models/Organization.js";
@@ -88,8 +89,26 @@ async function configFor(orgId: unknown): Promise<SmtpConfig | null> {
   return name ? { ...shared, from: `"${name}" <${addressOf(shared.from)}>` } : shared;
 }
 
+/**
+ * One pooled transport per configuration — the password included (as a hash), 2026-12-18. Keyed without it, a
+ * password changed in Settings went on being sent with the old one until the server restarted, so every email
+ * failed to log in.
+ */
+function keyOf(cfg: SmtpConfig) {
+  return `${cfg.host}:${cfg.port}:${cfg.secure}:${cfg.user}:${createHash("sha256").update(cfg.pass).digest("hex").slice(0, 16)}`;
+}
+
+/** After a failed send, close that transport so the next email starts on a fresh connection and login. */
+function dropTransport(cfg: SmtpConfig) {
+  const key = keyOf(cfg);
+  const t = transports.get(key);
+  if (!t) return;
+  transports.delete(key);
+  try { t.close(); } catch { /* already closed */ }
+}
+
 function transportFor(cfg: SmtpConfig): Transporter {
-  const key = `${cfg.host}:${cfg.port}:${cfg.secure}:${cfg.user}`;
+  const key = keyOf(cfg);
   let t = transports.get(key);
   if (!t) {
     // Pooled: a logged-in connection is kept and reused. Without it every
@@ -176,6 +195,7 @@ export async function sendMail(input: MailInput): Promise<boolean> {
     return true;
   } catch (err) {
     console.error(`✉️  failed to send "${subject}":`, err instanceof Error ? err.message : err);
+    dropTransport(cfg);
     logEmail(input, scopedOrg, recipients, "failed", { reason: err instanceof Error ? err.message : String(err), from: cfg.from });
     return false;
   }
@@ -218,6 +238,7 @@ export async function sendMailDetailed(input: DetailedMailInput): Promise<{ sent
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     console.error(`✉️  failed to send "${input.subject}":`, reason);
+    dropTransport(cfg);
     logEmail(input, scopedOrg, recipients, "failed", { reason, from: cfg.from });
     return { sent: false, reason: `The email could not be sent: ${reason}` };
   }

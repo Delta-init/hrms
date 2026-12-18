@@ -77,16 +77,38 @@ export const useCreateTask = () => {
   return useMutation({
     // With files: the task as JSON in `data`, HR's attachments under `files` (2026-11-26).
     mutationFn: async ({ files, ...data }: TaskInput & { files?: File[] }) => {
-      if (!files?.length) return (await api.post<ApiResponse<{ created: number }>>("/tasks", data)).data;
+      if (!files?.length) return (await api.post<ApiResponse<{ created: number; email?: TaskEmailOutcome }>>("/tasks", data)).data;
       const form = new FormData();
       form.append("data", JSON.stringify(data));
       for (const f of files) form.append("files", f);
-      return (await api.post<ApiResponse<{ created: number }>>("/tasks", form, { timeout: 120_000, headers: { "Content-Type": "multipart/form-data" } })).data;
+      return (await api.post<ApiResponse<{ created: number; email?: TaskEmailOutcome }>>("/tasks", form, { timeout: 120_000, headers: { "Content-Type": "multipart/form-data" } })).data;
     },
-    onSuccess: (r) => { invalidate(qc); toast.success(r.message ?? "Task assigned"); },
+    onSuccess: (r) => {
+      invalidate(qc);
+      toast.success(r.message ?? "Task assigned");
+      emailToast(r.data?.email);
+    },
     onError: (e) => toast.error(errMsg(e, "Couldn't assign the task")),
   });
 };
+
+/**
+ * What became of the task's email, said out loud (2026-12-18): before, it went in the background after "Task
+ * assigned", so when it never arrived nobody knew why. Silent only when everyone was emailed.
+ */
+export interface TaskEmailOutcome { finished: boolean; sent: number; noAddress: string[]; failed: Array<{ name: string; reason: string }> }
+function emailToast(e?: TaskEmailOutcome) {
+  if (!e) return;
+  const names = (xs: string[]) => (xs.length > 3 ? `${xs.slice(0, 3).join(", ")} and ${xs.length - 3} more` : xs.join(", "));
+  if (e.failed.length) {
+    toast.error(`The task email didn't go to ${names(e.failed.map((f) => f.name))}`, { description: e.failed[0].reason, duration: 15_000 });
+  }
+  if (e.noAddress.length) {
+    toast.warning(`Not emailed: ${names(e.noAddress)} — no email on their login or employee record`, { duration: 12_000 });
+  }
+  if (!e.finished) toast.info("The task email is still sending — check its history in a minute");
+  else if (e.sent && !e.failed.length && !e.noAddress.length) toast.success(`Task emailed to ${e.sent === 1 ? "them" : `${e.sent} addresses`}`);
+}
 
 export const useUpdateTask = () => {
   const qc = useQueryClient();

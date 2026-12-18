@@ -75,24 +75,62 @@ const stepsHtml = (steps: string[], title = "Steps") => steps.length
   : "";
 const stepsText = (steps: string[]) => (steps.length ? `\nSteps:\n${steps.map((s, i) => `  ${i + 1}. ${s}`).join("\n")}\n` : "");
 
-/** Send each person their email, in the background, and write the outcome on the task. Never throws. */
-function sendEach(people: Recipient[], organization: unknown, build: (name: string) => { subject: string; html: string; text: string }) {
-  void (async () => {
+/**
+ * What became of a task's emails, for the person who gave it (2026-12-18). Before, the email went out in the
+ * background after "Task assigned" was already on screen, so when it never arrived nobody knew — the reason sat
+ * only in the server log and the task's history.
+ */
+export interface EmailOutcome {
+  /** Everyone's emails were dealt with before the wait ran out; when false the rest are still going. */
+  finished: boolean;
+  sent: number;
+  /** People with no email at all on their login or employee record. */
+  noAddress: string[];
+  failed: Array<{ name: string; reason: string }>;
+}
+
+/** How long giving a task waits for its emails before answering; the rest carry on in the background. */
+export const EMAIL_WAIT_MS = 15_000;
+
+/**
+ * Send each person their email and write the outcome on the task. Never throws (a failure is an outcome).
+ * The sending carries on in the background whatever the caller does with the promise.
+ */
+function sendEach(people: Recipient[], organization: unknown, build: (name: string) => { subject: string; html: string; text: string }): Promise<EmailOutcome> {
+  const out: EmailOutcome = { finished: false, sent: 0, noAddress: [], failed: [] };
+  return (async () => {
     for (const r of await addresses(people)) {
       if (!r.emails.length) {
         console.warn("✉️  task email skipped: no email on file for", r.name || "someone");
+        out.noAddress.push(r.name || "Someone");
         await noteOnTask(r.task, "Not emailed: there is no email on their login or employee record");
         continue;
       }
       const m = build(r.name);
       for (const to of r.emails) {
-        const out = await sendMailDetailed({ to, organization: organization ? String(organization) : null, ...m });
-        if (out.sent) console.log(`✉️  sent "${m.subject}" to 1 recipient(s)`);
-        else console.error(`✉️  failed to send "${m.subject}":`, out.reason);
-        await noteOnTask(r.task, out.sent ? `Emailed to ${to}` : `Email to ${to} failed: ${out.reason ?? "unknown reason"}`);
+        // sendMailDetailed logs the send or the failure itself.
+        const res = await sendMailDetailed({ to, organization: organization ? String(organization) : null, ...m });
+        if (res.sent) out.sent++;
+        else out.failed.push({ name: r.name || to, reason: res.reason ?? "unknown reason" });
+        await noteOnTask(r.task, res.sent ? `Emailed to ${to}` : `Email to ${to} failed: ${res.reason ?? "unknown reason"}`);
       }
     }
-  })().catch((e) => console.error("✉️  task email failed:", e instanceof Error ? e.message : e));
+    out.finished = true;
+    return out;
+  })().catch((e) => {
+    const reason = e instanceof Error ? e.message : String(e);
+    console.error("✉️  task email failed:", reason);
+    out.failed.push({ name: "Everyone", reason });
+    out.finished = true;
+    return out;
+  });
+}
+
+/** The outcome so far, waiting at most `ms` for the emails to finish. */
+export async function within(p: Promise<EmailOutcome>, ms = EMAIL_WAIT_MS): Promise<EmailOutcome> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<EmailOutcome>((done) => { timer = setTimeout(() => done({ finished: false, sent: 0, noAddress: [], failed: [] }), ms); });
+  try { return await Promise.race([p, late]); } finally { clearTimeout(timer); }
 }
 
 async function categoryName(id: unknown) {
@@ -113,10 +151,11 @@ const extras = (t: TaskLike) => [
   t.proofRequired ? "Attach a photo or file as proof when you mark it done." : "",
 ].filter(Boolean).join(" ");
 
-export async function emailTaskAssigned(people: Recipient[], t: TaskLike & { dueAt: Date }, byName: string, organization: unknown) {
+export async function emailTaskAssigned(people: Recipient[], t: TaskLike & { dueAt: Date }, byName: string, organization: unknown): Promise<{ done: Promise<EmailOutcome> }> {
   const [tz, cat] = await Promise.all([tzOf(organization), categoryName(t.category)]);
   const due = when(t.dueAt, tz);
-  sendEach(people, organization, (name) => ({
+  // Wrapped: an async function would flatten a returned promise, and the caller would wait for every email.
+  return { done: sendEach(people, organization, (name) => ({
     subject: `New task: ${t.title} (due ${due})`,
     html: layout({
       heading: t.title,
@@ -125,13 +164,13 @@ export async function emailTaskAssigned(people: Recipient[], t: TaskLike & { due
       body: stepsHtml(t.steps), note: esc(extras(t)), button: "Open my tasks",
     }),
     text: `Hi ${name || "there"},\n\n${byName || "HR"} has given you a task: ${t.title}\nDue: ${due}\n${cat ? `Category: ${cat}\n` : ""}${t.details ? `\n${t.details}\n` : ""}${stepsText(t.steps)}${extras(t) ? `\n${extras(t)}\n` : ""}\n${env.CLIENT_URL}/tasks\n`,
-  }));
+  })) };
 }
 
-export async function emailSeriesCreated(people: Recipient[], t: TaskLike & { repeatText: string; dueTime: string; next: string[]; endsText: string }, byName: string, organization: unknown) {
+export async function emailSeriesCreated(people: Recipient[], t: TaskLike & { repeatText: string; dueTime: string; next: string[]; endsText: string }, byName: string, organization: unknown): Promise<{ done: Promise<EmailOutcome> }> {
   const cat = await categoryName(t.category);
   const next = t.next.map(day).join(", ");
-  sendEach(people, organization, (name) => ({
+  return { done: sendEach(people, organization, (name) => ({
     subject: `New repeating task: ${t.title} (${t.repeatText})`,
     html: layout({
       heading: t.title,
@@ -140,7 +179,7 @@ export async function emailSeriesCreated(people: Recipient[], t: TaskLike & { re
       body: stepsHtml(t.steps), note: esc(extras(t)), button: "Open my tasks",
     }),
     text: `Hi ${name || "there"},\n\n${byName || "HR"} has given you a repeating task: ${t.title}\nRepeats: ${t.repeatText}, due by ${clock(t.dueTime)}\nNext: ${next}\nEnds: ${t.endsText}\n${t.details ? `\n${t.details}\n` : ""}${stepsText(t.steps)}${extras(t) ? `\n${extras(t)}\n` : ""}\n${env.CLIENT_URL}/tasks\n`,
-  }));
+  })) };
 }
 
 export function emailDayPlanCreated(person: Recipient, p: { name: string; daysText: string; rounds: number; items: Array<{ start: string; title: string; mins: number; checks: number; kind: string }> }, byName: string, organization: unknown) {

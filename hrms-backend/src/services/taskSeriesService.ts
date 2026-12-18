@@ -8,7 +8,7 @@ import { LEFT_STATUSES } from "../utils/employeeStatus.js";
 import { todayInTz, zonedTimeToUtc } from "../utils/schedule.js";
 import { datesToMake, upcoming, finished, describe, addDays, type RepeatRule } from "../utils/taskRepeat.js";
 import { notify } from "./notificationService.js";
-import { emailSeriesCreated } from "./taskEmail.js";
+import { emailSeriesCreated, within } from "./taskEmail.js";
 import { resolvePeople, nameOf, taskFail as fail } from "./taskService.js";
 import type { CreateTaskInput, UpdateSeriesInput } from "../validations/taskValidation.js";
 
@@ -78,7 +78,7 @@ export async function createSeries(input: CreateTaskInput, actorId: string, atta
     href: "/tasks",
     actor: actorId,
   });
-  await emailSeriesCreated(
+  const emailing = await emailSeriesCreated(
     [...people.values()].map((e) => ({ user: e.user, employee: e._id })),
     {
       title: input.title, details: input.details, category: input.category, priority: input.priority, steps: input.steps,
@@ -90,7 +90,7 @@ export async function createSeries(input: CreateTaskInput, actorId: string, atta
     byName, getOrgId(),
   );
   const made = await makeDue(series, new Date());
-  return { batch: null as string | null, created: made, series: String(series._id) };
+  return { batch: null as string | null, created: made, series: String(series._id), email: await within(emailing.done) };
 }
 
 /**
