@@ -38,9 +38,10 @@ const toDateInput = (d?: string | null) => (d ? new Date(d).toISOString().slice(
 
 export function ProcurementDialog({ open, onOpenChange, procurement }: Props) {
   const isEditing = !!procurement;
-  // Raised by someone who approves procurement (HR, Super Admin), a request skips HR (2026-12-08).
+  // Raised by someone who approves procurement (HR, Business Administration), a request still waits for HR —
+  // another member's approval, never their own (2026-12-18, reversing 2026-12-08's "skips HR").
   const { hasPermission } = useAuth();
-  const skipsHr = !isEditing && hasPermission("procurement", "approve");
+  const approvesOwnKind = !isEditing && hasPermission("procurement", "approve");
   const { mutate: create, isPending: creating } = useCreateProcurement();
   const { mutate: update, isPending: updating } = useUpdateProcurement();
   const { mutateAsync: uploadReport, isPending: uploading } = useUploadProcurementReport();
@@ -143,8 +144,8 @@ export function ProcurementDialog({ open, onOpenChange, procurement }: Props) {
             />
             <p className="text-xs text-muted-foreground">
               {kind === "new"
-                ? skipsHr
-                  ? "You approve procurement, so it goes straight to finance. You will be emailed when finance decides."
+                ? approvesOwnKind
+                  ? "Another HR member has to approve it before it goes to finance — you can't approve your own. You will be emailed either way."
                   : "Goes to HR, then to finance. You will be emailed either way."
                 : "A record of something already bought — saved as it is, with no approval, and nothing for finance."}
             </p>
